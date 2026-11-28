@@ -13,7 +13,9 @@ a requirement was ambiguous, the stricter interpretation was chosen.
 - **Generic errors / no user enumeration:** every login failure returns the same
   message, *"Invalid email or password."* An unknown email still runs an argon2
   verify against a precomputed dummy hash (`verify_dummy`) so response time does
-  not reveal whether an account exists.
+  not reveal whether an account exists. For the same reason, an **inactive**
+  account still runs the real password verify before being refused, so its
+  rejection is not distinguishable by timing from an active account's.
 - **Password policy:** minimum length (default 12) **and** a zxcvbn strength
   score ≥ 3, with the email fed in as a `user_input` so email-derived passwords
   score poorly.

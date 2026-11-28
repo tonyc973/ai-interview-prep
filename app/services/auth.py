@@ -115,7 +115,13 @@ class AuthService:
             await self._record(email_n, ip, success=False)
             raise InvalidCredentials("no such user")
 
-        if not user.is_active or not security.verify_password(user.password_hash, password):
+        # Always run the (deliberately expensive) argon2 verify *before* branching
+        # on active state. Short-circuiting on ``is_active`` would skip the verify
+        # for inactive accounts, making their rejection measurably faster than an
+        # active account's wrong-password rejection and leaking account state by
+        # timing — the same side-channel ``verify_dummy`` closes for unknown emails.
+        password_ok = security.verify_password(user.password_hash, password)
+        if not user.is_active or not password_ok:
             await self._record(email_n, ip, success=False)
             raise InvalidCredentials("bad password or inactive")
 

@@ -64,6 +64,40 @@ async def test_unknown_email_is_generic(settings: Settings, db: None) -> None:
     assert exc.value.user_message == "Invalid email or password."
 
 
+async def test_inactive_account_is_rejected_generically_and_still_verifies(
+    settings: Settings, db: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inactive account is refused with the same generic error as a wrong
+    password, and the (expensive) argon2 verify still runs.
+
+    Skipping the verify for inactive accounts would make their rejection
+    measurably faster than an active account's wrong-password rejection, leaking
+    account state by timing — the side-channel ``verify_dummy`` closes for
+    unknown emails. This guards the equal-timing branch in ``authenticate``.
+    """
+    auth = AuthService(settings)
+    await auth.register(EMAIL, STRONG)
+    async with session_scope() as session:
+        stored = await UserRepository(session).get_by_email(EMAIL)
+        assert stored is not None
+        stored.is_active = False  # committed on scope exit
+
+    calls: list[str] = []
+    real_verify = security.verify_password
+
+    def _spy(password_hash: str, password: str) -> bool:
+        calls.append(password_hash)
+        return real_verify(password_hash, password)
+
+    monkeypatch.setattr(security, "verify_password", _spy)
+
+    # Even the correct password is refused once the account is inactive.
+    with pytest.raises(InvalidCredentials) as exc:
+        await auth.authenticate(EMAIL, STRONG, ip="1.2.3.4")
+    assert exc.value.user_message == "Invalid email or password."
+    assert calls, "argon2 verify must run even for an inactive account"
+
+
 async def test_lockout_after_repeated_failures(settings: Settings, db: None) -> None:
     auth = AuthService(settings)  # login_max_failures = 3 in test settings
     await auth.register(EMAIL, STRONG)
