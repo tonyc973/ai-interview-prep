@@ -15,6 +15,7 @@ from openai import (
     APITimeoutError,
     AuthenticationError,
     BadRequestError,
+    InternalServerError,
     RateLimitError,
 )
 
@@ -25,6 +26,7 @@ from app.agents.gateway import (
     CostLimitExceeded,
     LLMGateway,
     LLMTimeout,
+    LLMUnavailable,
     RateLimited,
     UsageLedger,
 )
@@ -283,6 +285,35 @@ def test_retries_transient_then_succeeds() -> None:
     assert attempts["n"] == 2
 
 
+def test_retries_internal_server_error_then_succeeds() -> None:
+    # 5xx responses surface as InternalServerError and are the most common
+    # real-world OpenAI outage. ARCHITECTURE.md and the gateway docstring promise
+    # 5xx are retried transiently; the other retry tests only cover connection and
+    # timeout errors, so exercise the 5xx path explicitly.
+    gateway = _make_gateway()
+    attempts = {"n": 0}
+
+    def _create(**_: Any) -> Any:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise InternalServerError(
+                "service unavailable",
+                response=httpx.Response(503, request=_REQUEST),
+                body=None,
+            )
+        return _text_response("recovered")
+
+    _set_sync_client(gateway, create=_create)
+    result = gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=_ledger(),
+        context=_ctx(),
+    )
+    assert result.value == "recovered"
+    assert attempts["n"] == 2
+
+
 async def test_async_retries_transient_then_succeeds() -> None:
     # The async retry controller (AsyncRetrying + `with attempt:`) is a distinct
     # code path from the sync one and must retry transient errors too.
@@ -354,3 +385,20 @@ def test_error_mapping_classification() -> None:
     mapped_auth = LLMGateway._map_error(auth)
     assert isinstance(mapped_auth, gw.GatewayError)
     assert "support" in mapped_auth.user_message.lower()
+
+
+def test_service_unavailable_error_mapping() -> None:
+    # Service-down failures (5xx and any otherwise-unclassified error) must map to
+    # the user-safe LLMUnavailable rather than leaking raw provider detail, and a
+    # non-overflow BadRequest maps to the generic gateway error (not ContextOverflow).
+    server_error = InternalServerError(
+        "service unavailable", response=httpx.Response(503, request=_REQUEST), body=None
+    )
+    bad_request = BadRequestError(
+        "invalid value for 'foo'", response=httpx.Response(400, request=_REQUEST), body=None
+    )
+    assert isinstance(LLMGateway._map_error(server_error), LLMUnavailable)
+    assert isinstance(LLMGateway._map_error(RuntimeError("boom")), LLMUnavailable)
+    mapped_bad = LLMGateway._map_error(bad_request)
+    assert isinstance(mapped_bad, gw.GatewayError)
+    assert not isinstance(mapped_bad, ContextOverflow)
