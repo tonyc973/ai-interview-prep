@@ -126,10 +126,13 @@ def _open_new_session_dialog() -> None:
         ).props('accept=".txt,.md" flat').classes("w-full")
 
         async def create() -> None:
+            user_id = require_user_id()
+            if user_id is None:
+                return
             create_btn.props("loading")
             try:
                 prep = await container.sessions.create_session(
-                    user_id=require_user_id(),  # type: ignore[arg-type]
+                    user_id=user_id,
                     target_role=role.value or "",
                     target_company=company.value or "",
                     seniority=SeniorityLevel(seniority.value),
