@@ -9,7 +9,6 @@ use a crew — see ``app/services/interview_service.py``.
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 # Disable CrewAI/OpenTelemetry phone-home before crewai builds anything.
@@ -27,13 +26,6 @@ from app.domain.enums import AgentName, LLMOperation, SeniorityLevel
 
 if TYPE_CHECKING:
     from app.config import Settings
-
-
-@dataclass(slots=True)
-class PrepResult:
-    brief: ResearchBrief
-    questions: QuestionBank
-    ledger: UsageLedger
 
 
 def _agent_llm(
@@ -159,37 +151,3 @@ def run_questions_stage(
     if not isinstance(questions, QuestionBank):
         raise TypeError("Questions stage did not return a QuestionBank")
     return questions
-
-
-def run_prep_pipeline(
-    *,
-    settings: Settings,
-    gateway: LLMGateway,
-    ledger: UsageLedger,
-    target_role: str,
-    target_company: str,
-    seniority: SeniorityLevel,
-    job_description: str,
-    cv_text: str | None,
-) -> PrepResult:
-    """Convenience: run both stages back-to-back (used by smoke/tests)."""
-    brief = run_research_stage(
-        settings=settings,
-        gateway=gateway,
-        ledger=ledger,
-        target_role=target_role,
-        target_company=target_company,
-        seniority=seniority,
-        job_description=job_description,
-        cv_text=cv_text,
-    )
-    questions = run_questions_stage(
-        settings=settings,
-        gateway=gateway,
-        ledger=ledger,
-        target_role=target_role,
-        target_company=target_company,
-        seniority=seniority,
-        brief=brief,
-    )
-    return PrepResult(brief=brief, questions=questions, ledger=ledger)
