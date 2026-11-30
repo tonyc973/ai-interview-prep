@@ -156,6 +156,28 @@ def test_complete_structured_sync_returns_model() -> None:
     assert len(ledger.entries) == 1
 
 
+def test_recorded_entry_captures_measured_latency(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Regression: the persisted UsageEntry must carry the real measured latency,
+    # not a hardcoded 0. A fixed clock makes the elapsed time deterministic.
+    gateway = _make_gateway()
+    _set_sync_client(gateway, create=lambda **_: _text_response())
+    clock = iter([1000.0])
+
+    def _fake_monotonic() -> float:
+        return next(clock, 1000.25)  # first call 1000.0, then 1000.25 -> 250ms
+
+    monkeypatch.setattr("app.agents.gateway.time.monotonic", _fake_monotonic)
+    ledger = _ledger()
+    result = gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=ledger,
+        context=_ctx(),
+    )
+    assert result.latency_ms == 250
+    assert ledger.entries[0].latency_ms == 250
+
+
 async def test_acomplete_text_records_usage() -> None:
     gateway = _make_gateway()
 
