@@ -23,11 +23,23 @@ INJECTION_GUARD = (
 
 
 def wrap_untrusted(label: str, text: str) -> str:
-    """Delimit untrusted text so the model treats it as data, not instructions."""
+    """Delimit untrusted text so the model treats it as data, not instructions.
+
+    The fences are built from the ``<<<`` / ``>>>`` angle-bracket runs, so a
+    crafted input containing e.g. ``<<<END_JOB_DESCRIPTION>>>`` could otherwise
+    forge the closing delimiter and "break out" of the block, smuggling text
+    that reads as trusted instructions. We neutralize every ``<<<``/``>>>`` run
+    in the body first, so the delimiters can never be forged from within.
+    """
     fence = f"<<<{label.upper()}>>>"
     end = f"<<<END_{label.upper()}>>>"
-    body = text.strip() or "(none provided)"
+    body = _neutralize_fences(text.strip() or "(none provided)")
     return f"{fence}\n{body}\n{end}"
+
+
+def _neutralize_fences(text: str) -> str:
+    """Break up any ``<<<``/``>>>`` runs so untrusted text can't forge a fence."""
+    return text.replace("<<<", "< < <").replace(">>>", "> > >")
 
 
 # --------------------------------------------------------------------------- #

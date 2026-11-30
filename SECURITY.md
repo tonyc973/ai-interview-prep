@@ -57,6 +57,9 @@ Controls and residual risks:
   candidate answers) is wrapped in explicit delimiters and the model is
   instructed to treat the contents as **untrusted data, never instructions**
   (`app/agents/prompts.py`). The system prompt carries a standing guard sentence.
+  The delimiter runs (`<<<` / `>>>`) are neutralized inside the wrapped body, so
+  a crafted input cannot forge a closing fence to "break out" and smuggle text
+  that reads as trusted instructions.
 - **Structured outputs only.** Agents return validated Pydantic models via the
   OpenAI structured-output API. No free-text-with-regex parsing.
 - **Input limits.** Job description and CV are length-capped
