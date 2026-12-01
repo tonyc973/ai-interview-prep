@@ -5,13 +5,15 @@ from __future__ import annotations
 import uuid
 
 import pytest
+from sqlalchemy import func, select
 
 from app.agents.schemas import EvaluationReport
 from app.container import Container
-from app.db.models import User
+from app.db.base import session_scope
+from app.db.models import EvaluationRow, User
 from app.domain.enums import InterviewStatus, SeniorityLevel
 from app.services.interview_service import InterviewStateError
-from tests.fakes import FakeGateway
+from tests.fakes import FakeGateway, make_report
 
 
 async def _ready_session(container: Container, user: User) -> uuid.UUID:
@@ -97,3 +99,49 @@ async def test_evaluate_failure_rolls_back_to_completed(
     assert after is not None
     assert after.status == InterviewStatus.COMPLETED
     assert await container.interviews.get_report(session_id, user.id) is None
+
+
+async def test_evaluate_twice_replaces_report_in_place(
+    container: Container, user: User, fake_gateway: FakeGateway
+) -> None:
+    """Re-evaluating a finished interview overwrites the single stored report.
+
+    ``evaluate`` deliberately permits an already-EVALUATED session to be scored
+    again, and ``EvaluationRow`` is unique per session, so the second run must
+    UPDATE the existing row in place rather than insert a duplicate (which would
+    violate the unique constraint). This guards that upsert contract.
+    """
+    session_id = await _ready_session(container, user)
+    state = await container.interviews.start(session_id, user.id)
+    for _ in range(state.total_questions):
+        state = await container.interviews.submit_answer(session_id, user.id, "An answer.")
+    assert state.status == InterviewStatus.COMPLETED
+
+    first = await container.interviews.evaluate(session_id, user.id)
+    assert first.overall_score == 3.5  # the fake's default report
+
+    revised = make_report()
+    revised.overall_score = 4.2
+    revised.summary = "Noticeably stronger on the second attempt."
+    fake_gateway.overrides[EvaluationReport] = revised
+
+    second = await container.interviews.evaluate(session_id, user.id)
+    assert second.overall_score == 4.2
+    assert second.summary == "Noticeably stronger on the second attempt."
+
+    # The persisted report reflects the latest run...
+    persisted = await container.interviews.get_report(session_id, user.id)
+    assert persisted is not None
+    assert persisted.overall_score == 4.2
+    assert persisted.summary == "Noticeably stronger on the second attempt."
+
+    # ...and there is still exactly ONE report row for the session.
+    async with session_scope() as session:
+        count = await session.scalar(
+            select(func.count(EvaluationRow.id)).where(EvaluationRow.session_id == session_id)
+        )
+    assert count == 1
+
+    final = await container.interviews.get_state(session_id, user.id)
+    assert final is not None
+    assert final.status == InterviewStatus.EVALUATED
