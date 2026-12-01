@@ -18,7 +18,11 @@ a requirement was ambiguous, the stricter interpretation was chosen.
   rejection is not distinguishable by timing from an active account's.
 - **Password policy:** minimum length (default 12) **and** a zxcvbn strength
   score ≥ 3, with the email fed in as a `user_input` so email-derived passwords
-  score poorly.
+  score poorly. A **maximum** length (default 128) is also enforced, *before*
+  zxcvbn or argon2 run: zxcvbn's analysis cost grows super-linearly with input
+  length and argon2 hashes the full password, so an unbounded password on the
+  (unthrottled) registration path would be a cheap denial-of-service lever.
+  Rejecting over-long inputs up front closes it.
 - **Throttling (persisted, not in-memory):** every attempt is written to
   `login_attempts`. Lockout is computed per **account** and per **IP**, with an
   **exponential** backoff (`base * 2^overage`, capped). State survives restarts.

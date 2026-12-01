@@ -33,18 +33,36 @@ def test_normalize_email_rejects_invalid() -> None:
 
 
 def test_password_policy_length() -> None:
-    result = security.evaluate_password("short", min_length=12, min_score=3)
+    result = security.evaluate_password("short", min_length=12, max_length=128, min_score=3)
     assert not result.ok
     assert "12" in result.warning
 
 
+def test_password_policy_too_long() -> None:
+    # Over-length passwords are rejected before zxcvbn/argon2 ever run, closing a
+    # cheap DoS lever on the unthrottled registration path.
+    result = security.evaluate_password("a" * 200, min_length=12, max_length=128, min_score=3)
+    assert not result.ok
+    assert result.score == 0
+    assert "128" in result.warning
+
+
+def test_password_policy_at_max_length_ok() -> None:
+    # A strong password exactly at the ceiling is accepted (boundary is inclusive).
+    pw = "tr0ub4dor-galaxy-stew-9173"
+    result = security.evaluate_password(pw, min_length=12, max_length=len(pw), min_score=3)
+    assert result.ok
+
+
 def test_password_policy_weak_score() -> None:
-    result = security.evaluate_password("password1234", min_length=12, min_score=3)
+    result = security.evaluate_password("password1234", min_length=12, max_length=128, min_score=3)
     assert not result.ok  # common/guessable
 
 
 def test_password_policy_strong() -> None:
-    result = security.evaluate_password("tr0ub4dor-galaxy-stew-9173", min_length=12, min_score=3)
+    result = security.evaluate_password(
+        "tr0ub4dor-galaxy-stew-9173", min_length=12, max_length=128, min_score=3
+    )
     assert result.ok
     assert result.score >= 3
 

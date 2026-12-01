@@ -70,16 +70,31 @@ def evaluate_password(
     password: str,
     *,
     min_length: int,
+    max_length: int,
     min_score: int,
     user_inputs: list[str] | None = None,
 ) -> PasswordStrength:
-    """Evaluate a password against the length + zxcvbn-score policy."""
+    """Evaluate a password against the length + zxcvbn-score policy.
+
+    The ``max_length`` ceiling is enforced *before* zxcvbn (and, at the call
+    site, before argon2 hashing). zxcvbn's analysis cost grows super-linearly
+    with input length, and argon2 hashes the full password, so an unbounded
+    password is a cheap denial-of-service lever on the (unthrottled) registration
+    path. Rejecting over-long inputs up front closes that lever.
+    """
     if len(password) < min_length:
         return PasswordStrength(
             ok=False,
             score=0,
             warning=f"Password must be at least {min_length} characters.",
             suggestions=(f"Use {min_length} or more characters.",),
+        )
+    if len(password) > max_length:
+        return PasswordStrength(
+            ok=False,
+            score=0,
+            warning=f"Password must be at most {max_length} characters.",
+            suggestions=(f"Use {max_length} or fewer characters.",),
         )
     result = zxcvbn(password, user_inputs=user_inputs or [])
     score = int(result["score"])

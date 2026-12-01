@@ -81,6 +81,7 @@ class AuthService:
         strength = security.evaluate_password(
             password,
             min_length=self._settings.password_min_length,
+            max_length=self._settings.password_max_length,
             min_score=self._settings.password_min_zxcvbn_score,
             user_inputs=[email_n, email_n.split("@")[0]],
         )

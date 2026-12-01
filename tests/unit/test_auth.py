@@ -36,6 +36,16 @@ async def test_register_rejects_weak_password(settings: Settings, db: None) -> N
         await auth.register(EMAIL, "password1234")
 
 
+async def test_register_rejects_overlong_password(settings: Settings, db: None) -> None:
+    # Over the configured ceiling: rejected before any zxcvbn/argon2 work so an
+    # unbounded password cannot be used as a DoS lever on registration.
+    auth = AuthService(settings)
+    overlong = "A1!" + "a" * settings.password_max_length
+    with pytest.raises(WeakPassword) as excinfo:
+        await auth.register(EMAIL, overlong)
+    assert str(settings.password_max_length) in excinfo.value.user_message
+
+
 async def test_register_rejects_invalid_email(settings: Settings, db: None) -> None:
     auth = AuthService(settings)
     with pytest.raises(InvalidEmail):

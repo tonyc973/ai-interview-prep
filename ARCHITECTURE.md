@@ -144,3 +144,10 @@ interview.
   the UI backgrounds the coroutine and polls `status`.
 - **Registration reveals email-taken.** A deliberate UX trade-off (no email
   verification in v1); login remains fully non-enumerable.
+- **Passwords are length-bounded (min *and* max).** On top of the minimum length,
+  a configurable maximum (`APP_PASSWORD_MAX_LENGTH`, default 128) is enforced
+  before zxcvbn or argon2 run. zxcvbn's cost grows super-linearly with length and
+  argon2 hashes the full password, so an unbounded password on the unthrottled
+  registration path would be a cheap DoS lever; capping it closes that. argon2 is
+  still used (no bcrypt 72-byte truncation), so the cap is a resource ceiling, not
+  a correctness crutch.

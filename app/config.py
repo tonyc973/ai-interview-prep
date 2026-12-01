@@ -14,7 +14,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.domain.enums import AgentName
@@ -65,6 +65,7 @@ class Settings(BaseSettings):
 
     # --- Auth / security --------------------------------------------------
     password_min_length: int = 12
+    password_max_length: int = 128
     password_min_zxcvbn_score: int = 3
     login_max_failures: int = 5
     login_lockout_base_seconds: int = 2
@@ -100,6 +101,15 @@ class Settings(BaseSettings):
     def _score_range(cls, value: int) -> int:
         if not 0 <= value <= 4:
             raise ValueError("APP_PASSWORD_MIN_ZXCVBN_SCORE must be between 0 and 4")
+        return value
+
+    @field_validator("password_max_length")
+    @classmethod
+    def _max_length_sane(cls, value: int, info: ValidationInfo) -> int:
+        # Validated after password_min_length (declared earlier), so info.data has it.
+        min_length = info.data.get("password_min_length")
+        if min_length is not None and value < min_length:
+            raise ValueError("APP_PASSWORD_MAX_LENGTH must be >= APP_PASSWORD_MIN_LENGTH")
         return value
 
     # ------------------------------------------------------------------ #

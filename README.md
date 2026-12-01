@@ -97,6 +97,7 @@ All config comes from the environment, prefixed `APP_` (see `.env.example`).
 | `APP_MAX_JD_CHARS` / `APP_MAX_CV_CHARS` | | `20000` | Input length limits |
 | `APP_INTERVIEW_DEFAULT_QUESTIONS` | | `8` | Mock-interview length |
 | `APP_PASSWORD_MIN_LENGTH` | | `12` | Minimum password length |
+| `APP_PASSWORD_MAX_LENGTH` | | `128` | Maximum password length (caps zxcvbn/argon2 DoS surface; must be ≥ min) |
 | `APP_PASSWORD_MIN_ZXCVBN_SCORE` | | `3` | Minimum zxcvbn strength (0–4) |
 | `APP_LOGIN_MAX_FAILURES` | | `5` | Failures before lockout |
 | `APP_LOGIN_LOCKOUT_BASE_SECONDS` / `_MAX_SECONDS` | | `2` / `900` | Exponential lockout bounds |
