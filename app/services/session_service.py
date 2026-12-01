@@ -136,6 +136,25 @@ class SessionService:
         finally:
             await self._usage.persist(ledger)
 
+    async def retry_pipeline(self, session_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+        """Reset a FAILED, owned session to PENDING so its pipeline can re-run.
+
+        Returns ``True`` when the session belonged to ``user_id`` and was in
+        ``FAILED`` (the caller should then launch :meth:`run_pipeline`), else
+        ``False``. Flipping the status here — instead of relying on
+        ``run_pipeline`` to move it off FAILED mid-run — lets the UI reflect
+        progress immediately and keeps the retry's ownership/state guard in the
+        service layer rather than the page.
+        """
+        async with session_scope() as session:
+            prep = await SessionRepository(session).get_owned(session_id, user_id)
+            if prep is None or prep.status != SessionStatus.FAILED:
+                return False
+            prep.status = SessionStatus.PENDING
+            prep.error_message = None
+        _log.info("session.retry", session_id=str(session_id), user_id=str(user_id))
+        return True
+
     # -- retrieval ----------------------------------------------------------
     async def get_session(self, session_id: uuid.UUID, user_id: uuid.UUID) -> PrepSession | None:
         async with session_scope() as session:

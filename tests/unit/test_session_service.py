@@ -17,7 +17,12 @@ import pytest
 
 from app.db.base import session_scope
 from app.db.models import User
-from app.db.repositories import UsageEntry, UsageRepository, UserRepository
+from app.db.repositories import (
+    SessionRepository,
+    UsageEntry,
+    UsageRepository,
+    UserRepository,
+)
 from app.domain.enums import LLMOperation, SeniorityLevel, SessionStatus
 from app.services import security
 from app.services.session_service import SessionInputError, SessionService
@@ -146,6 +151,62 @@ async def test_run_pipeline_noops_for_unknown_session(user: User) -> None:
     service, fake = _service()
     await service.run_pipeline(uuid.uuid4())  # must not raise
     assert fake.calls == []
+
+
+async def _force_failed(session_id: uuid.UUID, message: str = "boom") -> None:
+    async with session_scope() as session:
+        prep = await SessionRepository(session).get(session_id)
+        assert prep is not None
+        prep.status = SessionStatus.FAILED
+        prep.error_message = message
+
+
+async def test_retry_pipeline_resets_failed_session_to_pending(user: User) -> None:
+    """Retrying a FAILED session clears the error and returns it to PENDING so the
+    page's poll timer (disabled once terminal) can be re-armed to track the re-run."""
+    service, _ = _service()
+    session_id = await _create(service, user)
+    await _force_failed(session_id)
+
+    assert await service.retry_pipeline(session_id, user.id) is True
+
+    prep = await service.get_session(session_id, user.id)
+    assert prep is not None
+    assert prep.status == SessionStatus.PENDING
+    assert prep.error_message is None
+
+
+async def test_retry_pipeline_refuses_non_failed_session(user: User) -> None:
+    """A session that never failed must not be reset (returns False, stays put)."""
+    service, _ = _service()
+    session_id = await _create(service, user)  # PENDING, not FAILED
+
+    assert await service.retry_pipeline(session_id, user.id) is False
+
+    prep = await service.get_session(session_id, user.id)
+    assert prep is not None
+    assert prep.status == SessionStatus.PENDING
+
+
+async def test_retry_pipeline_enforces_ownership(user: User) -> None:
+    """Another user cannot retry (and thus re-run billable work on) your session."""
+    service, _ = _service()
+    session_id = await _create(service, user)
+    await _force_failed(session_id)
+
+    async with session_scope() as session:
+        other = await UserRepository(session).create(
+            email="intruder@example.com",
+            password_hash=security.hash_password("correct horse battery staple"),
+        )
+
+    assert await service.retry_pipeline(session_id, other.id) is False
+
+    # The owner's session is untouched: still FAILED, error message intact.
+    prep = await service.get_session(session_id, user.id)
+    assert prep is not None
+    assert prep.status == SessionStatus.FAILED
+    assert prep.error_message == "boom"
 
 
 async def test_get_session_enforces_ownership(user: User) -> None:

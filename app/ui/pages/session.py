@@ -58,7 +58,9 @@ async def session_page(session_id: str) -> None:
                         ui.label("Preparation failed").classes("font-bold")
                     ui.label(prep.error_message or "Something went wrong.").classes("ink-muted")
                     ui.button(
-                        "Retry", icon="refresh", on_click=lambda: _retry(container, prep.id, body)
+                        "Retry",
+                        icon="refresh",
+                        on_click=lambda: _retry(container, prep.id, user_id, body, timer),
                     ).classes("cta").props("unelevated")
                 return
 
@@ -196,10 +198,20 @@ def _chip_section(title: str, items: list[str]) -> None:
             ui.label(item).classes("pill")
 
 
-async def _retry(container: Container, session_id: uuid.UUID, body: Any) -> None:
+async def _retry(
+    container: Container,
+    session_id: uuid.UUID,
+    user_id: uuid.UUID,
+    body: Any,
+    timer: ui.timer,
+) -> None:
     from nicegui import background_tasks
 
-    background_tasks.create(container.sessions.run_pipeline(session_id))
+    # Re-arm the poll timer (the page disables it once a session is terminal) so
+    # the UI tracks the re-run through to READY/FAILED instead of freezing.
+    if await container.sessions.retry_pipeline(session_id, user_id):
+        timer.active = True
+        background_tasks.create(container.sessions.run_pipeline(session_id))
     await body.refresh()
 
 
