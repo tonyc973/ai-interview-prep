@@ -28,6 +28,8 @@ methods that:
 - map provider errors to typed, **user-safe** exceptions (`RateLimited`,
   `LLMTimeout`, `ContextOverflow`, `CostLimitExceeded`, …);
 - extract token usage and compute USD cost (`pricing.py`);
+- normalize request params per model family — e.g. drop `temperature` for
+  reasoning ("o" series) models, which reject any non-default value with a 400;
 - enforce hard cost caps **before** each call;
 - log every call (model, latency, tokens, cost, ids) — never prompt text at INFO.
 

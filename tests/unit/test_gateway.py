@@ -255,6 +255,86 @@ async def test_acomplete_structured_refusal_raises() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# Temperature handling (reasoning models reject a non-default temperature)
+# --------------------------------------------------------------------------- #
+def test_supports_temperature_classification() -> None:
+    # Only the OpenAI "o" series (o1/o3/o4…) must be treated as reasoning models;
+    # gpt-4o and gpt-4.1 families accept a custom temperature.
+    assert gw._supports_temperature("gpt-4o-mini")
+    assert gw._supports_temperature("gpt-4o")
+    assert gw._supports_temperature("gpt-4.1-mini")
+    assert not gw._supports_temperature("o1")
+    assert not gw._supports_temperature("o3-mini")
+    assert not gw._supports_temperature("o4-mini")
+    assert not gw._supports_temperature("o3-mini-2025-01-31")
+
+
+def test_temperature_sent_for_standard_model() -> None:
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    def _create(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _text_response()
+
+    _set_sync_client(gateway, create=_create)
+    gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert captured["temperature"] == 0.5
+
+
+def test_temperature_dropped_for_reasoning_model() -> None:
+    # o-series reasoning models (o3-mini / o4-mini are priced and selectable via
+    # APP_MODEL_*) reject any non-default temperature with a 400. The gateway must
+    # omit the parameter rather than send a request that always fails.
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    def _create(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _text_response()
+
+    _set_sync_client(gateway, create=_create)
+    gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="o4-mini",
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert "temperature" not in captured
+
+
+async def test_temperature_dropped_for_reasoning_model_structured() -> None:
+    # The structured path drives every interview turn and the evaluation; it must
+    # drop temperature for reasoning models too (dated id resolves to the family).
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    async def _parse(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _parsed_response(make_brief())
+
+    _set_async_client(gateway, parse=_parse)
+    result = await gateway.acomplete_structured(
+        messages=[{"role": "user", "content": "x"}],
+        model="o3-mini-2025-01-31",
+        response_model=ResearchBrief,
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert isinstance(result.value, ResearchBrief)
+    assert "temperature" not in captured
+    assert captured["response_format"] is ResearchBrief
+
+
+# --------------------------------------------------------------------------- #
 # Cost caps
 # --------------------------------------------------------------------------- #
 def test_session_cap_blocks_before_call() -> None:

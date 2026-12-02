@@ -17,6 +17,7 @@ This keeps the gateway pure and trivially testable with a fake.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -55,6 +56,21 @@ T = TypeVar("T")
 
 _RETRYABLE = (RateLimitError, APITimeoutError, APIConnectionError, InternalServerError)
 _LLMMessage = dict[str, str]
+
+# OpenAI reasoning models (the "o" series: o1, o3-mini, o4-mini, …) only accept
+# the default ``temperature`` (1); sending any other value is rejected with a 400.
+# ``gpt-4o`` is NOT matched (it starts with "gpt-", not "o" + digit).
+_REASONING_MODEL_RE = re.compile(r"^o\d")
+
+
+def _supports_temperature(model: str) -> bool:
+    """Whether ``model`` accepts a custom ``temperature``.
+
+    Reasoning models reject a non-default temperature, so the gateway drops the
+    parameter for them rather than letting an otherwise-valid, priced model
+    (e.g. ``o4-mini`` set via ``APP_MODEL_*``) fail every call with a 400.
+    """
+    return _REASONING_MODEL_RE.match(model) is None
 
 
 # --------------------------------------------------------------------------- #
@@ -301,7 +317,7 @@ class LLMGateway:
     ) -> LLMResult[str]:
         ledger.check_budget()
         params: dict[str, Any] = {"model": model, "messages": list(messages)}
-        if temperature is not None:
+        if temperature is not None and _supports_temperature(model):
             params["temperature"] = temperature
         response, latency_ms = self._run_sync(
             lambda: self._client.chat.completions.create(**params), ctx=context
@@ -327,7 +343,7 @@ class LLMGateway:
             "messages": list(messages),
             "response_format": response_model,
         }
-        if temperature is not None:
+        if temperature is not None and _supports_temperature(model):
             params["temperature"] = temperature
         response, latency_ms = self._run_sync(
             lambda: self._client.chat.completions.parse(**params), ctx=context
@@ -355,7 +371,7 @@ class LLMGateway:
     ) -> LLMResult[str]:
         ledger.check_budget()
         params: dict[str, Any] = {"model": model, "messages": list(messages)}
-        if temperature is not None:
+        if temperature is not None and _supports_temperature(model):
             params["temperature"] = temperature
         response, latency_ms = await self._run_async(
             lambda: self._aclient.chat.completions.create(**params), ctx=context
@@ -381,7 +397,7 @@ class LLMGateway:
             "messages": list(messages),
             "response_format": response_model,
         }
-        if temperature is not None:
+        if temperature is not None and _supports_temperature(model):
             params["temperature"] = temperature
         response, latency_ms = await self._run_async(
             lambda: self._aclient.chat.completions.parse(**params), ctx=context
