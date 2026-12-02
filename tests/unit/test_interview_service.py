@@ -7,11 +7,11 @@ import uuid
 import pytest
 from sqlalchemy import func, select
 
-from app.agents.schemas import EvaluationReport
+from app.agents.schemas import EvaluationReport, InterviewTurn
 from app.container import Container
 from app.db.base import session_scope
 from app.db.models import EvaluationRow, User
-from app.domain.enums import InterviewStatus, SeniorityLevel
+from app.domain.enums import InterviewStatus, MessageRole, SeniorityLevel
 from app.services.interview_service import InterviewStateError
 from tests.fakes import FakeGateway, make_report
 
@@ -64,6 +64,43 @@ async def test_start_is_idempotent(container: Container, user: User) -> None:
     again = await container.interviews.start(session_id, user.id)
     # No duplicate first question; same number of interviewer turns.
     assert again.asked_questions == first.asked_questions
+
+
+async def test_start_failure_rolls_back_to_not_started(
+    container: Container, user: User, fake_gateway: FakeGateway
+) -> None:
+    """A failing opening-question call must leave the interview re-startable.
+
+    ``start`` flips the session to IN_PROGRESS before generating the first
+    question. If that generation fails, the status is rolled back to
+    NOT_STARTED so the idempotency guard does not later return a stranded,
+    question-less IN_PROGRESS state — the user can simply retry. (Mirrors the
+    evaluate() rollback contract covered above.)
+    """
+    session_id = await _ready_session(container, user)
+
+    def _boom() -> InterviewTurn:
+        raise RuntimeError("interviewer exploded")
+
+    fake_gateway.overrides[InterviewTurn] = _boom
+
+    with pytest.raises(RuntimeError, match="interviewer exploded"):
+        await container.interviews.start(session_id, user.id)
+
+    # Not stranded: back at NOT_STARTED with no interviewer turn recorded.
+    after = await container.interviews.get_state(session_id, user.id)
+    assert after is not None
+    assert after.status == InterviewStatus.NOT_STARTED
+    assert after.turns == []
+    assert after.asked_questions == 0
+
+    # A retry (now succeeding) asks the first question cleanly.
+    del fake_gateway.overrides[InterviewTurn]
+    resumed = await container.interviews.start(session_id, user.id)
+    assert resumed.status == InterviewStatus.IN_PROGRESS
+    assert len(resumed.turns) == 1
+    assert resumed.turns[0].role == MessageRole.INTERVIEWER
+    assert resumed.awaiting_answer is True
 
 
 async def test_submit_empty_answer_rejected(container: Container, user: User) -> None:

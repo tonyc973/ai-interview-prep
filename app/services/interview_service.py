@@ -88,7 +88,16 @@ class InterviewService:
             prep.interview_status = InterviewStatus.IN_PROGRESS
             prep.interview_current_index = 0
 
-        await self._ask_next(session_id, user_id, question_number=1)
+        # The status flip above is committed before the opening question is
+        # generated. If that generation fails (e.g. a transient gateway error),
+        # roll the interview back to NOT_STARTED so the idempotency guard above
+        # won't later return a stranded, question-less IN_PROGRESS state. The
+        # user can simply retry — mirroring the evaluate() rollback contract.
+        try:
+            await self._ask_next(session_id, user_id, question_number=1)
+        except Exception:
+            await self._set_interview_status(session_id, InterviewStatus.NOT_STARTED)
+            raise
         return await self._state(session_id, user_id)
 
     async def submit_answer(
