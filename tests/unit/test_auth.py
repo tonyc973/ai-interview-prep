@@ -74,6 +74,31 @@ async def test_unknown_email_is_generic(settings: Settings, db: None) -> None:
     assert exc.value.user_message == "Invalid email or password."
 
 
+async def test_malformed_email_is_generic_and_still_throttled(settings: Settings, db: None) -> None:
+    """A malformed login email is refused with the *same* generic error as any
+    other failure, and the attempt is still recorded so it counts toward
+    throttling.
+
+    Login must never reveal that an email is merely malformed (vs. wrong
+    password / unknown account) — that would be an enumeration/validity tell the
+    non-login ``register`` path deliberately exposes but ``authenticate`` must
+    not. Equally, a malformed email must not be a throttling bypass: the failed
+    attempt is persisted by IP, so flooding the login form with garbage emails
+    still trips the per-IP lockout. This guards the early
+    ``normalize_email``-failure branch in ``authenticate``.
+    """
+    auth = AuthService(settings)
+    for _ in range(settings.login_max_failures):
+        with pytest.raises(InvalidCredentials) as exc:
+            await auth.authenticate("not-an-email", STRONG, ip="9.9.9.9")
+        assert exc.value.user_message == "Invalid email or password."
+
+    # The malformed attempts were recorded, so the IP is now locked out: a
+    # subsequent (well-formed) attempt from the same IP is refused as locked.
+    with pytest.raises(AccountLocked):
+        await auth.authenticate("ghost@example.com", STRONG, ip="9.9.9.9")
+
+
 async def test_inactive_account_is_rejected_generically_and_still_verifies(
     settings: Settings, db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
