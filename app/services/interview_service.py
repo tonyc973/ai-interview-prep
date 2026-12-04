@@ -145,6 +145,12 @@ class InterviewService:
             questions = QuestionBank.model_validate(prep.question_bank or {})
             competencies = _competencies(prep.research_brief, questions)
             model = self._settings.model_for_agent(AgentName.EVALUATOR)
+            # Remember the resting status so a failed run restores it exactly.
+            # Re-evaluating an already-EVALUATED session is permitted; if that
+            # run fails we must NOT downgrade it to COMPLETED, because the prior
+            # report is still persisted and visible — doing so would strand a
+            # scored session behind a "Continue to feedback" prompt.
+            previous_status = prep.interview_status
             prep.interview_status = InterviewStatus.EVALUATING
 
         transcript = await self._transcript_tuples(session_id)
@@ -167,7 +173,12 @@ class InterviewService:
                 response_model=EvaluationReport,
             )
         except Exception:
-            await self._set_interview_status(session_id, InterviewStatus.COMPLETED)
+            rollback_to = (
+                InterviewStatus.EVALUATED
+                if previous_status == InterviewStatus.EVALUATED
+                else InterviewStatus.COMPLETED
+            )
+            await self._set_interview_status(session_id, rollback_to)
             raise
 
         async with session_scope() as session:

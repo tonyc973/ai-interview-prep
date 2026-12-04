@@ -138,6 +138,47 @@ async def test_evaluate_failure_rolls_back_to_completed(
     assert await container.interviews.get_report(session_id, user.id) is None
 
 
+async def test_reevaluate_failure_preserves_evaluated_status(
+    container: Container, user: User, fake_gateway: FakeGateway
+) -> None:
+    """A failed RE-evaluation must not downgrade an already-scored session.
+
+    ``evaluate`` permits scoring an already-EVALUATED session again. If that
+    second run fails transiently, the prior report is still persisted and
+    visible, so the session must stay EVALUATED (not drop to COMPLETED, which
+    the UI reads as "not yet scored"). The failed run also leaves the existing
+    report untouched.
+    """
+    session_id = await _ready_session(container, user)
+    state = await container.interviews.start(session_id, user.id)
+    for _ in range(state.total_questions):
+        state = await container.interviews.submit_answer(session_id, user.id, "An answer.")
+
+    first = await container.interviews.evaluate(session_id, user.id)
+    assert first.overall_score == 3.5  # the fake's default report
+    evaluated = await container.interviews.get_state(session_id, user.id)
+    assert evaluated is not None
+    assert evaluated.status == InterviewStatus.EVALUATED
+
+    def _boom() -> EvaluationReport:
+        raise RuntimeError("re-evaluator exploded")
+
+    fake_gateway.overrides[EvaluationReport] = _boom
+
+    with pytest.raises(RuntimeError, match="re-evaluator exploded"):
+        await container.interviews.evaluate(session_id, user.id)
+
+    # Still EVALUATED: the scored session is not stranded behind "Continue".
+    after = await container.interviews.get_state(session_id, user.id)
+    assert after is not None
+    assert after.status == InterviewStatus.EVALUATED
+
+    # ...and the original report is intact.
+    persisted = await container.interviews.get_report(session_id, user.id)
+    assert persisted is not None
+    assert persisted.overall_score == 3.5
+
+
 async def test_evaluate_twice_replaces_report_in_place(
     container: Container, user: User, fake_gateway: FakeGateway
 ) -> None:
