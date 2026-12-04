@@ -127,8 +127,18 @@ class InterviewService:
             if completed:
                 prep.interview_status = InterviewStatus.COMPLETED
 
+        # The answer above is committed before the next question is generated.
+        # If that generation fails (e.g. a transient gateway error), roll the
+        # just-saved answer back so a retry re-submits it exactly once instead
+        # of appending a duplicate candidate turn with no interviewer question
+        # between — which would also pollute the transcript the evaluator reads.
+        # Mirrors the start()/evaluate() rollback contract.
         if not completed:
-            await self._ask_next(session_id, user_id, question_number=asked + 1)
+            try:
+                await self._ask_next(session_id, user_id, question_number=asked + 1)
+            except Exception:
+                await self._discard_turn(session_id, next_index)
+                raise
         return await self._state(session_id, user_id)
 
     async def evaluate(self, session_id: uuid.UUID, user_id: uuid.UUID) -> EvaluationReport:
@@ -342,6 +352,10 @@ class InterviewService:
             prep = await SessionRepository(session).get(session_id)
             if prep is not None:
                 prep.interview_status = status
+
+    async def _discard_turn(self, session_id: uuid.UUID, turn_index: int) -> None:
+        async with session_scope() as session:
+            await TranscriptRepository(session).delete_turn(session_id, turn_index)
 
     async def _role(self, session_id: uuid.UUID) -> str:
         return await self._scalar(session_id, "target_role")

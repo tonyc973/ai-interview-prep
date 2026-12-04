@@ -110,6 +110,48 @@ async def test_submit_empty_answer_rejected(container: Container, user: User) ->
         await container.interviews.submit_answer(session_id, user.id, "   ")
 
 
+async def test_submit_answer_failure_rolls_back_the_pending_answer(
+    container: Container, user: User, fake_gateway: FakeGateway
+) -> None:
+    """A failing mid-interview follow-up must not strand a half-written turn.
+
+    ``submit_answer`` persists the candidate's answer and then asks the next
+    question. If that generation fails transiently, the just-saved answer is
+    rolled back so a retry re-submits it exactly once — rather than leaving an
+    orphaned answer that a retry would duplicate (two candidate turns in a row
+    with no interviewer question between, which also pollutes the transcript the
+    evaluator later reads). Mirrors the start()/evaluate() rollback contract.
+    """
+    session_id = await _ready_session(container, user)
+    state = await container.interviews.start(session_id, user.id)
+    assert state.total_questions >= 2  # a follow-up must exist to fail on
+    opening = [(t.role, t.content) for t in state.turns]  # [interviewer Q1]
+
+    def _boom() -> InterviewTurn:
+        raise RuntimeError("interviewer exploded")
+
+    fake_gateway.overrides[InterviewTurn] = _boom
+
+    with pytest.raises(RuntimeError, match="interviewer exploded"):
+        await container.interviews.submit_answer(session_id, user.id, "My first answer.")
+
+    # The pending answer was rolled back: the transcript is back to just the
+    # opening question and the interview cleanly awaits an answer again.
+    after = await container.interviews.get_state(session_id, user.id)
+    assert after is not None
+    assert after.status == InterviewStatus.IN_PROGRESS
+    assert [(t.role, t.content) for t in after.turns] == opening
+    assert after.awaiting_answer is True
+
+    # A retry (now succeeding) records the answer exactly once — no duplicate.
+    del fake_gateway.overrides[InterviewTurn]
+    resumed = await container.interviews.submit_answer(session_id, user.id, "My first answer.")
+    candidate_turns = [t for t in resumed.turns if t.role == MessageRole.CANDIDATE]
+    assert len(candidate_turns) == 1
+    assert candidate_turns[0].content == "My first answer."
+    assert resumed.turns[-1].role == MessageRole.INTERVIEWER  # next question asked
+
+
 async def test_evaluate_failure_rolls_back_to_completed(
     container: Container, user: User, fake_gateway: FakeGateway
 ) -> None:

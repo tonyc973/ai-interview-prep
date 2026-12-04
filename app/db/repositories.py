@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -158,6 +158,15 @@ class TranscriptRepository:
         result = await self._session.execute(stmt)
         current = result.scalar_one_or_none()
         return 0 if current is None else current + 1
+
+    async def delete_turn(self, session_id: uuid.UUID, turn_index: int) -> None:
+        """Delete a single turn by (session, index). Used to roll back a turn
+        that was persisted before a dependent LLM step that then failed."""
+        stmt = delete(Transcript).where(
+            Transcript.session_id == session_id,
+            Transcript.turn_index == turn_index,
+        )
+        await self._session.execute(stmt)
 
 
 # --------------------------------------------------------------------------- #
