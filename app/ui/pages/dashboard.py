@@ -102,12 +102,12 @@ def _open_new_session_dialog() -> None:
         )
         jd = (
             ui.textarea("Job description (paste the posting)")
-            .props("outlined rows=6 maxlength=20000")
+            .props(f"outlined rows=6 maxlength={container.settings.max_jd_chars}")
             .classes("w-full")
         )
         cv = (
             ui.textarea("Your CV (optional, plain text)")
-            .props("outlined rows=4 maxlength=20000")
+            .props(f"outlined rows=4 maxlength={container.settings.max_cv_chars}")
             .classes("w-full")
         )
 
