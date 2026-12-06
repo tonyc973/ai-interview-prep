@@ -12,7 +12,16 @@ Excluded from coverage (mostly static text). Two hard rules live here:
 
 from __future__ import annotations
 
+import re
+
 from app.domain.enums import SeniorityLevel
+
+# Any run of three or more identical angle brackets — the only way a ``<<<``/``>>>``
+# fence token can appear. Matching whole maximal runs (rather than a fixed ``<<<``)
+# is what makes neutralization total: a naive ``str.replace("<<<", "< < <")`` is
+# non-overlapping, so a run like ``<<<<<`` loses its first three brackets and
+# reforms ``<<<`` from the remainder.
+_FENCE_RUN_RE = re.compile(r"(<{3,}|>{3,})")
 
 # A guard sentence prepended wherever untrusted text is embedded.
 INJECTION_GUARD = (
@@ -38,8 +47,13 @@ def wrap_untrusted(label: str, text: str) -> str:
 
 
 def _neutralize_fences(text: str) -> str:
-    """Break up any ``<<<``/``>>>`` runs so untrusted text can't forge a fence."""
-    return text.replace("<<<", "< < <").replace(">>>", "> > >")
+    """Break up any ``<<<``/``>>>`` run so untrusted text can't forge a fence.
+
+    Each maximal run of three-or-more identical angle brackets is rewritten with
+    a space between every bracket, which cannot leave or reform a ``<<<``/``>>>``
+    token: runs of one or two brackets are already harmless and are left intact.
+    """
+    return _FENCE_RUN_RE.sub(lambda m: " ".join(m.group(0)), text)
 
 
 # --------------------------------------------------------------------------- #
