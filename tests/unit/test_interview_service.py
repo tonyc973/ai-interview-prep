@@ -11,6 +11,7 @@ from app.agents.schemas import EvaluationReport, InterviewTurn
 from app.container import Container
 from app.db.base import session_scope
 from app.db.models import EvaluationRow, User
+from app.db.repositories import TranscriptRepository
 from app.domain.enums import InterviewStatus, MessageRole, SeniorityLevel
 from app.services.interview_service import InterviewStateError
 from tests.fakes import FakeGateway, make_report
@@ -108,6 +109,44 @@ async def test_submit_empty_answer_rejected(container: Container, user: User) ->
     await container.interviews.start(session_id, user.id)
     with pytest.raises(InterviewStateError):
         await container.interviews.submit_answer(session_id, user.id, "   ")
+
+
+async def test_submit_answer_rejected_when_not_awaiting(container: Container, user: User) -> None:
+    """An answer is only accepted when the interview is awaiting one.
+
+    ``submit_answer`` is the authority on whose turn it is: it may only append a
+    candidate answer when the last recorded turn is the interviewer's question.
+    After a candidate turn is already the last turn — the mid-flight state an
+    overlapping/double submit produces once the first call has committed its
+    answer but the next interviewer question has not landed yet — a second
+    submit must be rejected rather than appending two consecutive candidate
+    turns (which the per-index unique constraint cannot catch and which would
+    corrupt the transcript the evaluator reads).
+    """
+    session_id = await _ready_session(container, user)
+    state = await container.interviews.start(session_id, user.id)
+    assert state.awaiting_answer is True  # ends on the interviewer's question
+
+    # Simulate the racing state: a candidate turn committed, no next question yet.
+    async with session_scope() as session:
+        transcripts = TranscriptRepository(session)
+        next_index = await transcripts.next_turn_index(session_id)
+        await transcripts.add_turn(
+            session_id=session_id,
+            turn_index=next_index,
+            role=MessageRole.CANDIDATE,
+            content="A racing answer.",
+        )
+
+    with pytest.raises(InterviewStateError, match="wait for the next question"):
+        await container.interviews.submit_answer(session_id, user.id, "Another answer.")
+
+    # Not corrupted: still exactly one candidate turn; no duplicate was appended.
+    after = await container.interviews.get_state(session_id, user.id)
+    assert after is not None
+    assert after.status == InterviewStatus.IN_PROGRESS
+    candidate_turns = [t for t in after.turns if t.role == MessageRole.CANDIDATE]
+    assert len(candidate_turns) == 1
 
 
 async def test_submit_answer_failure_rolls_back_the_pending_answer(

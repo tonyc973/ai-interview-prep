@@ -114,6 +114,22 @@ class InterviewService:
                 raise InterviewStateError("Session not found.")
             if prep.interview_status != InterviewStatus.IN_PROGRESS:
                 raise InterviewStateError("This interview is not in progress.")
+            # The service — not the UI — is the authority on whose turn it is.
+            # Only accept an answer when the interview is actually awaiting one,
+            # i.e. the last recorded turn is the interviewer's question. This
+            # rejects an overlapping/double submit (the Send button stays enabled
+            # during the in-flight interviewer call) that would otherwise append
+            # a second consecutive candidate turn — one the DB's per-index unique
+            # constraint cannot catch, since it lands at a fresh index — and
+            # corrupt the transcript the evaluator reads. Mirrors
+            # InterviewState.awaiting_answer.
+            existing = [
+                t
+                for t in await transcripts.list_for_session(session_id)
+                if t.role != MessageRole.SYSTEM
+            ]
+            if existing and existing[-1].role == MessageRole.CANDIDATE:
+                raise InterviewStateError("Please wait for the next question before answering.")
             next_index = await transcripts.next_turn_index(session_id)
             await transcripts.add_turn(
                 session_id=session_id,
