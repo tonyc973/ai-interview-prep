@@ -144,6 +144,42 @@ async def test_lockout_after_repeated_failures(settings: Settings, db: None) -> 
         await auth.authenticate(EMAIL, STRONG, ip="9.9.9.9")
 
 
+async def test_lockout_is_enforced_per_ip_across_distinct_emails(
+    settings: Settings, db: None
+) -> None:
+    """Per-IP throttling blocks credential stuffing from a single source.
+
+    SECURITY.md promises lockout is computed per account *and* per IP. Every
+    other lockout test hammers one email, so the per-account counter alone
+    reaches the threshold and would mask a regression in the IP branch. Here no
+    single account ever reaches ``login_max_failures`` — each distinct email
+    fails exactly once — yet the shared IP accumulates the threshold, so a
+    *fresh* account becomes locked from that IP while remaining reachable from a
+    clean IP (proving the lock is IP-scoped, not global).
+    """
+    auth = AuthService(settings)  # login_max_failures = 3 in test settings
+    shared_ip = "7.7.7.7"
+
+    # One failure each against a different (non-existent) email, all one IP.
+    for i in range(settings.login_max_failures):
+        with pytest.raises(InvalidCredentials):
+            await auth.authenticate(f"spray{i}@example.com", "nope-nope-nope", ip=shared_ip)
+
+    # No individual account hit the per-account threshold: one of the sprayed
+    # emails, checked from an unrelated clean IP, is not locked on its own.
+    assert await auth.lockout_remaining("spray0@example.com", "5.5.5.5") is None
+
+    # A brand-new victim account is nonetheless locked out from the shared IP...
+    assert await auth.lockout_remaining("victim@example.com", shared_ip) is not None
+    with pytest.raises(AccountLocked):
+        await auth.authenticate("victim@example.com", "nope-nope-nope", ip=shared_ip)
+
+    # ...but the very same attempt from a different, clean IP is not locked
+    # (it fails as generic invalid credentials, not AccountLocked).
+    with pytest.raises(InvalidCredentials):
+        await auth.authenticate("victim@example.com", "nope-nope-nope", ip="8.8.8.8")
+
+
 async def test_lockout_remaining_reports_seconds(settings: Settings, db: None) -> None:
     auth = AuthService(settings)
     await auth.register(EMAIL, STRONG)
