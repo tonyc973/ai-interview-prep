@@ -149,6 +149,53 @@ async def test_submit_answer_rejected_when_not_awaiting(container: Container, us
     assert len(candidate_turns) == 1
 
 
+async def test_submit_answer_rejected_unless_in_progress(container: Container, user: User) -> None:
+    """An answer is only accepted while the interview is IN_PROGRESS.
+
+    ``submit_answer`` — not the UI — is the authority on interview state. It must
+    refuse an answer both before the interview has started (NOT_STARTED) and once
+    every question has been asked (COMPLETED); accepting one in the latter case
+    would append a candidate turn *after* completion and corrupt the finished
+    transcript the evaluator reads. Complements the awaiting-answer race guard.
+    """
+    session_id = await _ready_session(container, user)
+
+    # Before start: the session is READY but the interview is NOT_STARTED.
+    with pytest.raises(InterviewStateError, match="not in progress"):
+        await container.interviews.submit_answer(session_id, user.id, "Too early.")
+
+    # Drive the interview to COMPLETED (all questions asked).
+    state = await container.interviews.start(session_id, user.id)
+    for _ in range(state.total_questions):
+        state = await container.interviews.submit_answer(session_id, user.id, "An answer.")
+    assert state.status == InterviewStatus.COMPLETED
+
+    # After completion: a further answer is refused rather than polluting the
+    # finished transcript.
+    with pytest.raises(InterviewStateError, match="not in progress"):
+        await container.interviews.submit_answer(session_id, user.id, "Too late.")
+
+
+async def test_submit_answer_rejected_for_unknown_or_unowned_session(
+    container: Container, user: User
+) -> None:
+    """``submit_answer`` enforces ownership and existence before touching state.
+
+    An unknown session id, and a real session owned by a *different* user, must
+    both be rejected with the generic "Session not found" — ``get_owned`` scopes
+    every write to the caller, so one user can never append answers to another
+    user's interview (or an id that does not exist).
+    """
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.submit_answer(uuid.uuid4(), user.id, "An answer.")
+
+    # A real, started session owned by ``user`` is invisible to another user.
+    session_id = await _ready_session(container, user)
+    await container.interviews.start(session_id, user.id)
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.submit_answer(session_id, uuid.uuid4(), "An answer.")
+
+
 async def test_submit_answer_failure_rolls_back_the_pending_answer(
     container: Container, user: User, fake_gateway: FakeGateway
 ) -> None:
