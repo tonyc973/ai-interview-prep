@@ -12,7 +12,7 @@
   <img alt="NiceGUI" src="https://img.shields.io/badge/NiceGUI-3.x-38bdf8">
   <img alt="Typed" src="https://img.shields.io/badge/mypy-strict-2a6db0">
   <img alt="Ruff" src="https://img.shields.io/badge/lint-ruff-261230?logo=ruff&logoColor=white">
-  <img alt="Tests" src="https://img.shields.io/badge/tests-146%20passing-34d399">
+  <img alt="Tests" src="https://img.shields.io/badge/tests-152%20passing-34d399">
   <img alt="Coverage" src="https://img.shields.io/badge/coverage-96%25-34d399">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-8b5cf6">
   <a href="https://github.com/tonyc973/ai-interview-prep/actions/workflows/ci.yml">
