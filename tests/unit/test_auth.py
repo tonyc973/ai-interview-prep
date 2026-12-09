@@ -7,7 +7,7 @@ from argon2 import PasswordHasher
 
 from app.config import Settings
 from app.db.base import session_scope
-from app.db.repositories import UserRepository
+from app.db.repositories import LoginAttemptRepository, UserRepository
 from app.services import security
 from app.services.auth import (
     AccountLocked,
@@ -189,6 +189,67 @@ async def test_lockout_remaining_reports_seconds(settings: Settings, db: None) -
     remaining = await auth.lockout_remaining(EMAIL, "9.9.9.9")
     assert remaining is not None
     assert remaining > 0
+
+
+async def _seed_failures(email: str, ip: str, count: int) -> None:
+    """Persist ``count`` failed login attempts for (email, ip) back to back."""
+    async with session_scope() as session:
+        attempts = LoginAttemptRepository(session)
+        for _ in range(count):
+            await attempts.record(email=email, ip=ip, success=False)
+
+
+async def test_lockout_penalty_escalates_with_each_additional_failure(
+    settings: Settings, db: None
+) -> None:
+    """Each failure past the threshold doubles the lockout window — the
+    exponential backoff SECURITY.md (and the showcase) advertise.
+
+    The lockout math lives in ``lockout_remaining``. Every other lockout test
+    only asserts that *some* positive time remains once the threshold is
+    crossed, so a regression that flattened the curve to a constant delay would
+    pass them all. Here we seed a precise number of failures and pin the penalty
+    curve itself: ``base * 2**overage`` where ``overage = failures - max_failures``.
+    """
+    auth = AuthService(settings)
+
+    previous = 0.0
+    for extra in range(4):  # overage 0,1,2,3 — all below the cap in test settings
+        failures = settings.login_max_failures + extra
+        # A fresh (email, ip) per step so the failure count is exactly `failures`.
+        email, ip = f"escalate{extra}@example.com", f"3.3.3.{extra}"
+        await _seed_failures(email, ip, failures)
+
+        remaining = await auth.lockout_remaining(email, ip)
+        assert remaining is not None
+
+        expected = settings.login_lockout_base_seconds * (2**extra)
+        # Sub-second elapsed since the just-seeded failure, so `remaining` sits
+        # just under the full penalty rather than exactly on it.
+        assert expected - 1.5 < remaining <= expected
+        assert remaining > previous  # strictly increasing with each failure
+        previous = remaining
+
+
+async def test_lockout_penalty_is_capped_at_the_configured_maximum(
+    settings: Settings, db: None
+) -> None:
+    """No matter how many failures pile up, the lockout is clamped to
+    ``login_lockout_max_seconds``.
+
+    Without the clamp, ``base · 2**overage`` grows without bound, so a flood of
+    attempts would push the retry delay to an effectively permanent lockout. At
+    this many failures the uncapped value (``2 · 2**20``) overshoots the cap by
+    orders of magnitude, so the clamp must engage.
+    """
+    auth = AuthService(settings)
+    email, ip = "flood@example.com", "4.4.4.4"
+    await _seed_failures(email, ip, settings.login_max_failures + 20)
+
+    remaining = await auth.lockout_remaining(email, ip)
+    assert remaining is not None
+    assert remaining <= settings.login_lockout_max_seconds
+    assert remaining > settings.login_lockout_max_seconds - 1.5
 
 
 async def test_login_upgrades_outdated_password_hash(settings: Settings, db: None) -> None:
