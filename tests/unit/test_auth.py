@@ -144,6 +144,40 @@ async def test_lockout_after_repeated_failures(settings: Settings, db: None) -> 
         await auth.authenticate(EMAIL, STRONG, ip="9.9.9.9")
 
 
+async def test_lockout_is_enforced_per_account_without_a_client_ip(
+    settings: Settings, db: None
+) -> None:
+    """Per-account lockout still trips when the request carries no client IP.
+
+    ``authenticate`` accepts ``ip: str | None`` — a client IP is not always
+    available (e.g. NiceGUI behind a proxy that strips it), and the signature
+    deliberately allows ``None``. Every other lockout test supplies an IP, so
+    the per-account branch is only ever exercised alongside the per-IP one. Here
+    the IP is ``None`` throughout, so ``failures_for_ip_since`` contributes
+    nothing and the lockout must rest entirely on the per-account failure count
+    (and on resolving the last-failure timestamp from the account alone, with no
+    IP timestamp to fall back on). A regression that leaned on the IP branch —
+    or mishandled the IP-less last-failure resolution — would let brute-force
+    attempts past the throttle whenever the source IP is unknown.
+    """
+    auth = AuthService(settings)  # login_max_failures = 3 in test settings
+    await auth.register(EMAIL, STRONG)
+
+    for _ in range(settings.login_max_failures):
+        with pytest.raises(InvalidCredentials):
+            await auth.authenticate(EMAIL, "nope-nope-nope", ip=None)
+
+    # The account is locked purely on its own failure count, and the lockout is
+    # reported even when queried without an IP.
+    remaining = await auth.lockout_remaining(EMAIL, None)
+    assert remaining is not None
+    assert remaining > 0
+
+    # Even the correct password is refused while the per-account lockout holds.
+    with pytest.raises(AccountLocked):
+        await auth.authenticate(EMAIL, STRONG, ip=None)
+
+
 async def test_lockout_is_enforced_per_ip_across_distinct_emails(
     settings: Settings, db: None
 ) -> None:
