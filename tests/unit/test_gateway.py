@@ -20,6 +20,7 @@ from openai import (
 )
 
 from app.agents import gateway as gw
+from app.agents import pricing
 from app.agents.gateway import (
     CallContext,
     ContextOverflow,
@@ -252,6 +253,77 @@ async def test_acomplete_structured_refusal_raises() -> None:
             context=_ctx(),
         )
     assert "valid response" in excinfo.value.user_message.lower()
+
+
+# --------------------------------------------------------------------------- #
+# Usage extraction — cached-prompt-token accounting
+# --------------------------------------------------------------------------- #
+def _cached_usage_obj(prompt: int, completion: int, cached: int) -> Any:
+    return types.SimpleNamespace(
+        prompt_tokens=prompt,
+        completion_tokens=completion,
+        total_tokens=prompt + completion,
+        prompt_tokens_details=types.SimpleNamespace(cached_tokens=cached),
+    )
+
+
+def test_cached_tokens_extracted_and_discounted_in_recorded_cost() -> None:
+    # Prompt caching is on by default for the gpt-4o/4.1 families, so a real
+    # response carries ``prompt_tokens_details.cached_tokens``. The gateway is the
+    # single accounting chokepoint: it must read that field, expose it on Usage,
+    # and bill the cached portion at the discounted rate. Without this, every
+    # cached call would be silently overbilled at the full input price.
+    gateway = _make_gateway()
+    response = types.SimpleNamespace(
+        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="hi"))],
+        usage=_cached_usage_obj(prompt=1000, completion=0, cached=400),
+    )
+    _set_sync_client(gateway, create=lambda **_: response)
+    ledger = _ledger()
+    result = gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=ledger,
+        context=_ctx(),
+    )
+
+    assert result.usage.cached_tokens == 400
+    expected_cost = pricing.cost_usd(
+        "gpt-4o-mini", prompt_tokens=1000, completion_tokens=0, cached_tokens=400
+    )
+    full_price_cost = pricing.cost_usd("gpt-4o-mini", prompt_tokens=1000, completion_tokens=0)
+    assert result.usage.cost_usd == expected_cost
+    assert result.usage.cost_usd < full_price_cost  # discount actually applied
+    # The discounted cost is what gets persisted and counted against the caps.
+    assert ledger.entries[0].cost_usd == expected_cost
+
+
+def test_usage_without_prompt_tokens_details_treats_cached_as_zero() -> None:
+    # Older/cheaper models (and any response lacking a usage breakdown) return no
+    # ``prompt_tokens_details`` block. The gateway must default cached tokens to 0
+    # rather than crash on the missing attribute.
+    gateway = _make_gateway()
+    response = types.SimpleNamespace(
+        choices=[types.SimpleNamespace(message=types.SimpleNamespace(content="hi"))],
+        usage=types.SimpleNamespace(
+            prompt_tokens=100,
+            completion_tokens=50,
+            total_tokens=150,
+            prompt_tokens_details=None,
+        ),
+    )
+    _set_sync_client(gateway, create=lambda **_: response)
+    result = gateway.complete_text_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=_ledger(),
+        context=_ctx(),
+    )
+
+    assert result.usage.cached_tokens == 0
+    assert result.usage.cost_usd == pricing.cost_usd(
+        "gpt-4o-mini", prompt_tokens=100, completion_tokens=50
+    )
 
 
 # --------------------------------------------------------------------------- #
