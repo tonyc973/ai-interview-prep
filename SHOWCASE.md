@@ -58,7 +58,7 @@ This isn't a demo — it's built like something you'd actually deploy:
 - 🧱 **Strict layering.** `ui → services → (db | agents)`. The UI is presentation only.
 - ✅ **Validated everywhere.** Agents return Pydantic models via OpenAI structured
   outputs — never regex over free text.
-- 🧪 **Quality gates that pass.** `ruff`, `mypy --strict`, 152 tests at **~96% coverage**,
+- 🧪 **Quality gates that pass.** `ruff`, `mypy --strict`, 158 tests at **~97% coverage**,
   Alembic migrations, multi-stage Docker (non-root), and GitHub Actions CI.
 - 🧪 **Tests never hit OpenAI.** A fake gateway drives the *real* CrewAI pipeline offline.
 
