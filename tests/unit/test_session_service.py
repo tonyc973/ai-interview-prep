@@ -65,6 +65,37 @@ async def test_create_session_rejects_overlong_cv(user: User) -> None:
     assert excinfo.value.field == "cv_text"
 
 
+@pytest.mark.parametrize(
+    ("field", "overrides", "role", "company", "jd"),
+    [
+        ("role", {}, "x" * 201, "Acme", _JD),
+        ("company", {}, "Backend Engineer", "x" * 201, _JD),
+        ("job_description", {"max_jd_chars": 10}, "Backend Engineer", "Acme", "x" * 11),
+    ],
+)
+async def test_create_session_rejects_overlong_required_fields(
+    user: User, field: str, overrides: dict[str, float], role: str, company: str, jd: str
+) -> None:
+    """The service caps every required text field server-side, independent of the
+    UI's maxlength. Over-length role/company/job-description inputs are rejected
+    with the right ``field`` tag and no session is persisted — the same guard the
+    CV path has, which keeps unbounded untrusted text out of the DB and (via the
+    research prompt) the billed LLM call."""
+    service, _ = _service(**overrides)
+    with pytest.raises(SessionInputError) as excinfo:
+        await service.create_session(
+            user_id=user.id,
+            target_role=role,
+            target_company=company,
+            seniority=SeniorityLevel.MID,
+            job_description=jd,
+            cv_text=None,
+        )
+    assert excinfo.value.field == field
+    # Rejection happens before any persistence: no stray session is created.
+    assert await service.list_sessions(user.id) == []
+
+
 async def test_pipeline_unexpected_error_marks_failed_without_leaking_internals(
     user: User, monkeypatch: pytest.MonkeyPatch
 ) -> None:
