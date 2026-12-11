@@ -139,8 +139,10 @@ interview.
 - **Cost caps enforced against a seeded ledger.** The gateway is DB-free; the
   service seeds caps from persisted spend and persists afterward (see above).
 - **Question-bank counts are guided, not schema-enforced.** Prompts request
-  ~10/8/5 questions; the schema requires non-empty lists rather than exact counts,
-  so a slightly-off model response degrades gracefully instead of hard-failing.
+  ~10/8/5 questions; the schema makes each category list a required field but does
+  not constrain its length (list-length limits are deliberately avoided — see the
+  schema-design note in `app/agents/schemas.py`), so a slightly-off model response
+  still validates and degrades gracefully instead of hard-failing.
 - **Background pipeline via `asyncio.to_thread`.** Keeps services framework-
   agnostic (no NiceGUI import in services) while never blocking the event loop;
   the UI backgrounds the coroutine and polls `status`.
