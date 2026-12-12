@@ -112,6 +112,54 @@ class Settings(BaseSettings):
             raise ValueError("APP_PASSWORD_MAX_LENGTH must be >= APP_PASSWORD_MIN_LENGTH")
         return value
 
+    @field_validator(
+        "openai_request_timeout_s",
+        "max_cost_per_session_usd",
+        "max_cost_per_user_per_day_usd",
+    )
+    @classmethod
+    def _positive_amount(cls, value: float, info: ValidationInfo) -> float:
+        # These bound real request behaviour and spend. A zero/negative value
+        # does not loosen a guardrail — it silently breaks one: a 0 cost cap
+        # makes ``session_total >= cap`` true immediately and refuses every call.
+        # Surface it at startup rather than ship a half-working deployment.
+        if value <= 0:
+            raise ValueError(f"APP_{(info.field_name or '').upper()} must be greater than 0")
+        return value
+
+    @field_validator(
+        "openai_max_retries",
+        "max_jd_chars",
+        "max_cv_chars",
+        "interview_default_questions",
+        "password_min_length",
+        "login_max_failures",
+        "login_lockout_base_seconds",
+        "login_lockout_max_seconds",
+    )
+    @classmethod
+    def _at_least_one(cls, value: int, info: ValidationInfo) -> int:
+        # Counts and bounds that are only meaningful as positive integers. A
+        # value below 1 either disables a security guardrail silently (a 0
+        # lockout base means no login throttling at all) or makes a core flow
+        # impossible (a 0-question interview), so fail fast instead.
+        if value < 1:
+            raise ValueError(f"APP_{(info.field_name or '').upper()} must be at least 1")
+        return value
+
+    @field_validator("login_lockout_max_seconds")
+    @classmethod
+    def _lockout_bounds_ordered(cls, value: int, info: ValidationInfo) -> int:
+        # Validated after login_lockout_base_seconds (declared earlier), so
+        # info.data has it. A max below the base would cap the exponential
+        # backoff below its own floor — an incoherent lockout window.
+        base = info.data.get("login_lockout_base_seconds")
+        if base is not None and value < base:
+            raise ValueError(
+                "APP_LOGIN_LOCKOUT_MAX_SECONDS must be >= APP_LOGIN_LOCKOUT_BASE_SECONDS"
+            )
+        return value
+
     # ------------------------------------------------------------------ #
     @property
     def is_sqlite(self) -> bool:

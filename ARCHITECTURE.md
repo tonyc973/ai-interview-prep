@@ -146,6 +146,14 @@ interview.
 - **Background pipeline via `asyncio.to_thread`.** Keeps services framework-
   agnostic (no NiceGUI import in services) while never blocking the event loop;
   the UI backgrounds the coroutine and polls `status`.
+- **Numeric guardrail config fails fast.** On top of the required-secret checks,
+  the operational/security bounds (cost caps, request timeout, retry budget,
+  JD/CV limits, interview length, and the login-lockout settings) are validated
+  at startup: amounts must be `> 0`, counts `>= 1`, and the lockout *max* must be
+  `>= base`. These are not loosened by a bad value — a `0` cost cap refuses every
+  call and a `0` lockout base disables login throttling entirely — so an invalid
+  value is rejected with a readable `ConfigError` rather than silently shipping a
+  half-working, guardrail-free deployment.
 - **Registration reveals email-taken.** A deliberate UX trade-off (no email
   verification in v1); login remains fully non-enumerable.
 - **Passwords are length-bounded (min *and* max).** On top of the minimum length,
