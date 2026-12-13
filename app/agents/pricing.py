@@ -1,8 +1,11 @@
 """OpenAI token pricing and cost computation.
 
-Prices are USD per 1M tokens. Unknown models fall back to the default (and the
-gateway logs a warning) so cost tracking degrades gracefully rather than
-crashing. Cached input tokens are billed at a discount.
+Prices are USD per 1M tokens. An unknown model is costed at a conservative
+*upper bound* of the known table (the gateway also logs a warning), so an
+unrecognized model over-counts rather than under-counts spend. Because this cost
+feeds the gateway's hard cost caps, under-counting is the unsafe direction — it
+would let real spend exceed the configured cap before the ledger trips — so the
+fallback fails safe instead. Cached input tokens are billed at a discount.
 """
 
 from __future__ import annotations
@@ -30,7 +33,15 @@ PRICES: dict[str, ModelPrice] = {
     "o3-mini": ModelPrice(1.10, 4.40),
 }
 
-DEFAULT_MODEL_PRICE = PRICES["gpt-4o-mini"]
+# The fallback for a model missing from PRICES: the most expensive input rate
+# and the most expensive output rate across the table (which may come from
+# different models). This dominates every known model on both axes, so an
+# unrecognized model is always over-counted, never under-counted. See the module
+# docstring for why that is the correct, fail-safe direction for a cost cap.
+DEFAULT_MODEL_PRICE = ModelPrice(
+    input_per_million=max(price.input_per_million for price in PRICES.values()),
+    output_per_million=max(price.output_per_million for price in PRICES.values()),
+)
 
 
 def price_for(model: str) -> ModelPrice | None:
@@ -57,7 +68,8 @@ def cost_usd(
     completion_tokens: int,
     cached_tokens: int = 0,
 ) -> float:
-    """Compute USD cost for a call. Falls back to the default price if unknown."""
+    """Compute USD cost for a call. Falls back to the conservative upper-bound
+    price (see ``DEFAULT_MODEL_PRICE``) if the model is unknown."""
     price = price_for(model) or DEFAULT_MODEL_PRICE
     billable_prompt = max(prompt_tokens - cached_tokens, 0)
     input_cost = (

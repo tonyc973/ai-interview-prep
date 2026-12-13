@@ -30,6 +30,26 @@ def test_unknown_model_falls_back_to_default() -> None:
     assert cost == pricing.DEFAULT_MODEL_PRICE.input_per_million / 1.0 / 1_000_000 * 1_000_000
 
 
+def test_unknown_model_fallback_is_a_conservative_upper_bound() -> None:
+    # cost_usd feeds the gateway's hard cost caps, so an unknown model must be
+    # *over*-counted, never under-counted: under-counting would let real spend
+    # exceed the configured cap before the ledger trips. The fallback therefore
+    # dominates every known model on both axes...
+    for price in pricing.PRICES.values():
+        assert pricing.DEFAULT_MODEL_PRICE.input_per_million >= price.input_per_million
+        assert pricing.DEFAULT_MODEL_PRICE.output_per_million >= price.output_per_million
+
+    # ...so an unknown model costs at least as much as the single most expensive
+    # known model for identical token counts, and strictly more than the cheapest
+    # (the old, unsafe fallback billed every unknown model at the cheapest rate).
+    def cost(model: str) -> float:
+        return pricing.cost_usd(model, prompt_tokens=1_000_000, completion_tokens=1_000_000)
+
+    unknown = cost("some-future-model")
+    assert unknown >= max(cost(m) for m in pricing.PRICES)
+    assert unknown > min(cost(m) for m in pricing.PRICES)
+
+
 def test_prefix_match() -> None:
     assert pricing.price_for("gpt-4o-mini-2024-07-18") == pricing.PRICES["gpt-4o-mini"]
 

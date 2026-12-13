@@ -138,6 +138,14 @@ interview.
   portable to Postgres.
 - **Cost caps enforced against a seeded ledger.** The gateway is DB-free; the
   service seeds caps from persisted spend and persists afterward (see above).
+- **Unknown models are costed at a conservative upper bound.** `pricing.cost_usd`
+  feeds those hard cost caps, so a model missing from the price table is billed at
+  the *maximum* known input and output rates — never the cheapest. An unrecognized
+  model then over-counts rather than under-counts spend: under-counting is the
+  unsafe direction for a budget cap (it would let real spend exceed the configured
+  cap before the ledger trips), so the cap instead errs toward refusing calls
+  slightly early. The gateway still logs `llm.unknown_model_pricing` so an operator
+  can add the model to `PRICES` and restore exact accounting.
 - **Question-bank counts are guided, not schema-enforced.** Prompts request
   ~10/8/5 questions; the schema makes each category list a required field but does
   not constrain its length (list-length limits are deliberately avoided — see the
