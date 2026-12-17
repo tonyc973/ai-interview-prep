@@ -406,6 +406,61 @@ async def test_temperature_dropped_for_reasoning_model_structured() -> None:
     assert captured["response_format"] is ResearchBrief
 
 
+def test_temperature_sent_for_standard_model_structured_sync() -> None:
+    # The sync structured path is the one the CrewAI research->questions pipeline
+    # runs through (GatewayLLM.call -> complete_structured_sync, at temperature
+    # 0.4). A standard model must receive the configured temperature.
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    def _parse(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _parsed_response(make_brief())
+
+    _set_sync_client(gateway, parse=_parse)
+    result = gateway.complete_structured_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        response_model=ResearchBrief,
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.4,
+    )
+    assert isinstance(result.value, ResearchBrief)
+    assert captured["temperature"] == 0.4
+    assert captured["response_format"] is ResearchBrief
+
+
+def test_temperature_dropped_for_reasoning_model_structured_sync() -> None:
+    # Regression guard for the CrewAI pipeline's own gateway method. The researcher
+    # and architect agents can be pointed at an o-series reasoning model via
+    # APP_MODEL_ROLE_RESEARCHER / APP_MODEL_QUESTION_ARCHITECT, and that model
+    # rejects any non-default temperature with a 400. The sync structured path must
+    # drop the parameter just as the async structured path already does; otherwise
+    # every crew call on such a model would fail. The async sibling is covered by
+    # test_temperature_dropped_for_reasoning_model_structured — this closes the
+    # matching gap on the sync path the crews actually use.
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    def _parse(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _parsed_response(make_brief())
+
+    _set_sync_client(gateway, parse=_parse)
+    result = gateway.complete_structured_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="o4-mini",
+        response_model=ResearchBrief,
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert isinstance(result.value, ResearchBrief)
+    assert "temperature" not in captured
+    assert captured["response_format"] is ResearchBrief
+
+
 # --------------------------------------------------------------------------- #
 # Cost caps
 # --------------------------------------------------------------------------- #
