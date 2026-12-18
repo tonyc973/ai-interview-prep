@@ -91,6 +91,21 @@ def test_competencies_falls_back_when_brief_value_not_a_list() -> None:
     assert _competencies(brief, _bank("Coding")) == ["Coding"]
 
 
+def test_competencies_falls_back_when_brief_entries_all_blank() -> None:
+    # A list of only blank/whitespace entries is schema-valid but as useless as an
+    # empty list, so it must trigger the same question-derived fallback instead of
+    # seeding the prompts with empty competency names.
+    brief: dict[str, object] = {"key_competencies": ["", "   ", "\t"]}
+    assert _competencies(brief, _bank("Coding")) == ["Coding"]
+
+
+def test_competencies_drops_blank_entries_but_keeps_usable_ones() -> None:
+    # A mixed list keeps the usable (stripped) competencies and discards the blanks
+    # rather than passing "System design, , Communication" to the model.
+    brief: dict[str, object] = {"key_competencies": ["  System design ", "", "Communication"]}
+    assert _competencies(brief, _bank("Coding")) == ["System design", "Communication"]
+
+
 def test_competencies_question_fallback_dedupes_preserving_order() -> None:
     bank = _bank("Coding", "System design", "Coding", "Communication")
     assert _competencies(None, bank) == ["Coding", "System design", "Communication"]

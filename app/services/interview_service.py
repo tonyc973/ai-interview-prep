@@ -413,7 +413,11 @@ def _backbone_questions(qb: QuestionBank, n: int) -> list[InterviewQuestion]:
 def _competencies(brief_raw: dict[str, object] | None, qb: QuestionBank) -> list[str]:
     comps_raw = brief_raw.get("key_competencies") if brief_raw else None
     if isinstance(comps_raw, list):
-        comps = [str(c) for c in comps_raw]
+        # Strip and drop blank entries: a list of only whitespace/empty strings is
+        # as useless as an empty list and must trigger the same question-derived
+        # fallback, rather than seeding the interviewer/evaluator prompts with
+        # "Competencies to cover: , , ". Mixed lists keep only the usable entries.
+        comps = [stripped for c in comps_raw if (stripped := str(c).strip())]
         if comps:
             return comps
     seen: list[str] = []
