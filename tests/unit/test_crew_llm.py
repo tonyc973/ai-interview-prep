@@ -107,6 +107,14 @@ def test_coerce_defaults_missing_content_to_empty_string() -> None:
     assert coerced == [{"role": "system", "content": ""}]
 
 
+def test_coerce_maps_explicit_none_content_to_empty_string() -> None:
+    # An OpenAI-format assistant tool-call message carries ``content: None``.
+    # Like a missing content key, it must become an empty string rather than the
+    # literal "None" that ``str(None)`` would leak into the prompt.
+    coerced = GatewayLLM._coerce(_messages({"role": "assistant", "content": None}))
+    assert coerced == [{"role": "assistant", "content": ""}]
+
+
 def test_coerce_stringifies_non_string_content() -> None:
     # Multimodal/list content must be flattened to a plain string for our
     # text-only agents rather than passed through as a list.

@@ -44,8 +44,17 @@ class GatewayLLM(BaseLLM):
         """Force message content to plain strings (our agents are text-only)."""
         coerced: list[dict[str, str]] = []
         for msg in messages:
-            content = msg.get("content", "")
-            text = content if isinstance(content, str) else str(content)
+            content = msg.get("content")
+            if isinstance(content, str):
+                text = content
+            elif content is None:
+                # Missing or explicitly-null content (e.g. an OpenAI-format
+                # assistant tool-call message carries ``content: null``) becomes
+                # an empty string, never the literal "None" that ``str(None)``
+                # would otherwise inject into the prompt.
+                text = ""
+            else:
+                text = str(content)
             coerced.append({"role": str(msg.get("role", "user")), "content": text})
         return coerced
 
