@@ -162,6 +162,12 @@ interview.
   call and a `0` lockout base disables login throttling entirely — so an invalid
   value is rejected with a readable `ConfigError` rather than silently shipping a
   half-working, guardrail-free deployment.
+- **Log level fails fast too.** `APP_LOG_LEVEL` is validated against the names
+  `logging` can resolve and canonicalized to upper case. `configure_logging`
+  otherwise silently falls back to INFO for any unknown value, so a typo
+  (`EROR`, `verbose`) would ship the wrong verbosity unnoticed — e.g. an operator
+  who set `ERROR` to quiet a production stream would instead get INFO noise. It is
+  rejected at startup like the numeric guardrails rather than degrading quietly.
 - **Registration reveals email-taken.** A deliberate UX trade-off (no email
   verification in v1); login remains fully non-enumerable.
 - **Passwords are length-bounded (min *and* max).** On top of the minimum length,

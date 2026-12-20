@@ -87,6 +87,31 @@ def test_lockout_max_equal_to_base_is_allowed() -> None:
     assert settings.login_lockout_max_seconds == 30
 
 
+@pytest.mark.parametrize(
+    ("given", "expected"),
+    [
+        ("DEBUG", "DEBUG"),
+        ("info", "INFO"),
+        ("  warning  ", "WARNING"),
+        ("Error", "ERROR"),
+    ],
+)
+def test_log_level_is_normalized(given: str, expected: str) -> None:
+    """A valid level is accepted and canonicalized to the upper-case name the
+    logging layer resolves, so ``settings.log_level`` is stable regardless of
+    the casing/whitespace an operator supplies."""
+    assert make_settings(log_level=given).log_level == expected
+
+
+@pytest.mark.parametrize("bad", ["EROR", "WARNN", "verbose", "trace", ""])
+def test_unknown_log_level_is_rejected(bad: str) -> None:
+    """An unrecognized level must fail fast rather than silently degrade to INFO
+    inside ``configure_logging``."""
+    with pytest.raises(ValidationError) as exc:
+        make_settings(log_level=bad)
+    assert "APP_LOG_LEVEL must be one of" in str(exc.value)
+
+
 def test_get_settings_wraps_invalid_value_in_config_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

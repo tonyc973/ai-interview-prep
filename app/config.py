@@ -11,6 +11,7 @@ logs, tracebacks, or ``repr`` output.
 
 from __future__ import annotations
 
+import logging
 from functools import lru_cache
 from typing import Literal
 
@@ -159,6 +160,25 @@ class Settings(BaseSettings):
                 "APP_LOGIN_LOCKOUT_MAX_SECONDS must be >= APP_LOGIN_LOCKOUT_BASE_SECONDS"
             )
         return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _known_log_level(cls, value: str) -> str:
+        # Validate against exactly the names the logging layer can resolve, and
+        # return the canonical upper-case form. ``configure_logging`` otherwise
+        # falls back to INFO for any unrecognized value, so a typo
+        # (``EROR``, ``WARNN``, ``verbose``) would silently ship the wrong
+        # verbosity — e.g. an operator who set ``ERROR`` to quiet a production
+        # log stream would get INFO-level noise instead. Failing fast here keeps
+        # this consistent with the numeric guardrails rather than degrading
+        # quietly. ``getLevelNamesMapping`` is the same table ``logging`` uses,
+        # so config accepts precisely the values the logging layer honors.
+        normalized = value.strip().upper()
+        valid = logging.getLevelNamesMapping()
+        if normalized not in valid:
+            allowed = ", ".join(sorted(valid))
+            raise ValueError(f"APP_LOG_LEVEL must be one of: {allowed}")
+        return normalized
 
     # ------------------------------------------------------------------ #
     @property
