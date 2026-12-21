@@ -33,6 +33,18 @@ async def interview_page(session_id: str) -> None:
             notify_error(exc.user_message)
             ui.navigate.to(f"/session/{sid}")
             return
+        except Exception as exc:
+            # start() generates the opening question synchronously, so a transient
+            # gateway failure (rate limit, timeout, cost cap) surfaces here as a
+            # GatewayError carrying a user-safe message. Without this branch it
+            # would escape the page handler as an unhandled 500 — unlike the
+            # identical failure on a later turn (submit_answer -> send) or during
+            # evaluation (report._generate), both of which already degrade
+            # gracefully. Mirror them: show the safe message and send the user
+            # back to the session page, where Start/Resume lets them retry.
+            notify_error(_safe_error(exc))
+            ui.navigate.to(f"/session/{sid}")
+            return
 
         with ui.row().classes("w-full items-center justify-between fade-up"):
             progress = ui.label(state.progress_label).classes("pill pill-primary")
