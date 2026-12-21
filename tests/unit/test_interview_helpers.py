@@ -106,6 +106,17 @@ def test_competencies_drops_blank_entries_but_keeps_usable_ones() -> None:
     assert _competencies(brief, _bank("Coding")) == ["System design", "Communication"]
 
 
+def test_competencies_brief_dedupes_preserving_order() -> None:
+    # An LLM brief can repeat a competency (here "System design", after stripping);
+    # duplicates would pad the interviewer/evaluator prompts and produce duplicate
+    # axes in the evaluation radar chart, so the brief path collapses them exactly
+    # as the question-derived fallback does, keeping each competency's first spot.
+    brief: dict[str, object] = {
+        "key_competencies": ["System design", "Communication", " System design ", "Communication"]
+    }
+    assert _competencies(brief, _bank("Coding")) == ["System design", "Communication"]
+
+
 def test_competencies_question_fallback_dedupes_preserving_order() -> None:
     bank = _bank("Coding", "System design", "Coding", "Communication")
     assert _competencies(None, bank) == ["Coding", "System design", "Communication"]

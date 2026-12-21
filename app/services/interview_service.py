@@ -413,11 +413,18 @@ def _backbone_questions(qb: QuestionBank, n: int) -> list[InterviewQuestion]:
 def _competencies(brief_raw: dict[str, object] | None, qb: QuestionBank) -> list[str]:
     comps_raw = brief_raw.get("key_competencies") if brief_raw else None
     if isinstance(comps_raw, list):
-        # Strip and drop blank entries: a list of only whitespace/empty strings is
-        # as useless as an empty list and must trigger the same question-derived
-        # fallback, rather than seeding the interviewer/evaluator prompts with
-        # "Competencies to cover: , , ". Mixed lists keep only the usable entries.
-        comps = [stripped for c in comps_raw if (stripped := str(c).strip())]
+        # Strip, drop blanks, and deduplicate (preserving first-seen order): a list
+        # of only whitespace/empty strings is as useless as an empty list and must
+        # trigger the same question-derived fallback, rather than seeding the
+        # interviewer/evaluator prompts with "Competencies to cover: , , ". An LLM
+        # brief can also repeat a competency; duplicates would pad those prompts and
+        # produce duplicate axes in the evaluation radar chart, so we collapse them
+        # here exactly as the question-derived fallback below already does.
+        comps: list[str] = []
+        for c in comps_raw:
+            stripped = str(c).strip()
+            if stripped and stripped not in comps:
+                comps.append(stripped)
         if comps:
             return comps
     seen: list[str] = []
