@@ -16,6 +16,7 @@ from app.services.auth import (
     InvalidCredentials,
     InvalidEmail,
     WeakPassword,
+    _lockout_penalty,
 )
 
 STRONG = "tr0ub4dor-galaxy-stew-9173"
@@ -284,6 +285,37 @@ async def test_lockout_penalty_is_capped_at_the_configured_maximum(
     assert remaining is not None
     assert remaining <= settings.login_lockout_max_seconds
     assert remaining > settings.login_lockout_max_seconds - 1.5
+
+
+def test_lockout_penalty_follows_the_exponential_curve() -> None:
+    # Below saturation the penalty is exactly base * 2**overage.
+    assert _lockout_penalty(base_seconds=2, max_seconds=10_000, overage=0) == 2
+    assert _lockout_penalty(base_seconds=2, max_seconds=10_000, overage=1) == 4
+    assert _lockout_penalty(base_seconds=2, max_seconds=10_000, overage=3) == 16
+    assert _lockout_penalty(base_seconds=5, max_seconds=10_000, overage=4) == 80
+
+
+def test_lockout_penalty_clamps_to_the_maximum() -> None:
+    assert _lockout_penalty(base_seconds=2, max_seconds=60, overage=20) == 60
+
+
+def test_lockout_penalty_exponent_is_bounded_for_attacker_sized_overage() -> None:
+    """A sustained flood can push the failure count — and thus ``overage`` — into
+    the millions. The exponent is clamped to the saturation point, so an enormous
+    ``overage`` returns the cap immediately instead of building a huge integer,
+    and the clamp never changes a result: at or past the saturation exponent the
+    penalty already equals the cap, matching the unclamped definition.
+    """
+    cap = 900
+    saturation = cap.bit_length()
+    # One below saturation still follows the raw curve (clamp is inert here).
+    assert _lockout_penalty(base_seconds=2, max_seconds=cap, overage=saturation - 1) == min(
+        2 * 2 ** (saturation - 1), cap
+    )
+    # At saturation and for an attacker-sized overage, the result is exactly the
+    # cap — and the second call does not depend on the full 2**overage integer.
+    assert _lockout_penalty(base_seconds=2, max_seconds=cap, overage=saturation) == cap
+    assert _lockout_penalty(base_seconds=2, max_seconds=cap, overage=5_000_000) == cap
 
 
 async def test_login_upgrades_outdated_password_hash(settings: Settings, db: None) -> None:

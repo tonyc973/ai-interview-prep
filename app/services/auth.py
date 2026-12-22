@@ -160,7 +160,11 @@ class AuthService:
         if last_fail is None:
             return None
         overage = failures - s.login_max_failures
-        penalty = min(s.login_lockout_base_seconds * (2**overage), s.login_lockout_max_seconds)
+        penalty = _lockout_penalty(
+            base_seconds=s.login_lockout_base_seconds,
+            max_seconds=s.login_lockout_max_seconds,
+            overage=overage,
+        )
         elapsed = (now - last_fail).total_seconds()
         remaining = penalty - elapsed
         return remaining if remaining > 0 else None
@@ -189,3 +193,27 @@ def _latest(a: datetime | None, b: datetime | None) -> datetime | None:
     if b is None:
         return a
     return max(a, b)
+
+
+def _lockout_penalty(*, base_seconds: int, max_seconds: int, overage: int) -> int:
+    """Exponential lockout penalty ``base * 2**overage``, clamped to ``max_seconds``.
+
+    ``overage`` (failures past the threshold) is attacker-controlled: a sustained
+    login flood can drive the failure count inside the window into the millions,
+    and this is recomputed on *every* attempt once the lockout threshold is
+    crossed. The penalty saturates at ``max_seconds``, so evaluating
+    ``2**overage`` for an unbounded exponent is needless — and amplifying —
+    big-integer work on the defender's side (each extra failed attempt would make
+    the server build an ever-larger integer, a quadratic-ish complexity lever).
+
+    We clamp the exponent to ``max_seconds.bit_length()``. Since ``2**bit_length(n)
+    > n`` for ``n >= 1`` and ``base_seconds >= 1`` (both guaranteed by config
+    validation), that exponent alone already overshoots the cap, so the clamped
+    result is identical to the unclamped one for every input while the
+    exponentiation stays bounded.
+    """
+    # ``overage`` is >= 0 (failures >= threshold), so ``1 << capped_overage``
+    # equals ``2**capped_overage`` while staying integer-typed (``int ** int`` is
+    # ``Any`` to the type checker, since a negative exponent would yield a float).
+    capped_overage = min(overage, max_seconds.bit_length())
+    return min(base_seconds * (1 << capped_overage), max_seconds)
