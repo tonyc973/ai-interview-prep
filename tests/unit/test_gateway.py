@@ -18,6 +18,7 @@ from openai import (
     InternalServerError,
     RateLimitError,
 )
+from structlog.testing import capture_logs
 
 from app.agents import gateway as gw
 from app.agents import pricing
@@ -324,6 +325,49 @@ def test_usage_without_prompt_tokens_details_treats_cached_as_zero() -> None:
     assert result.usage.cost_usd == pricing.cost_usd(
         "gpt-4o-mini", prompt_tokens=100, completion_tokens=50
     )
+
+
+# --------------------------------------------------------------------------- #
+# Unknown-model pricing warning (the operator signal behind fail-safe costing)
+# --------------------------------------------------------------------------- #
+def test_unknown_model_emits_pricing_warning() -> None:
+    # A model missing from the price table is billed at the conservative upper
+    # bound (pricing.DEFAULT_MODEL_PRICE), so spend is over-counted rather than
+    # under-counted against the hard cost caps. The gateway must ALSO emit
+    # ``llm.unknown_model_pricing`` so an operator knows accounting went
+    # approximate and can add the model to PRICES to restore exact costing — see
+    # the "Unknown models are costed at a conservative upper bound" decision in
+    # ARCHITECTURE.md. That warning is the only signal backing the fail-safe cap,
+    # so guard it against a silent regression (e.g. an inverted condition).
+    gateway = _make_gateway()
+    _set_sync_client(gateway, create=lambda **_: _text_response())
+    with capture_logs() as logs:
+        gateway.complete_text_sync(
+            messages=[{"role": "user", "content": "x"}],
+            model="unpriced-experimental-model",
+            ledger=_ledger(),
+            context=_ctx(),
+        )
+    warnings = [e for e in logs if e["event"] == "llm.unknown_model_pricing"]
+    assert len(warnings) == 1
+    assert warnings[0]["log_level"] == "warning"
+    assert warnings[0]["model"] == "unpriced-experimental-model"
+
+
+def test_known_model_emits_no_pricing_warning() -> None:
+    # The flip side: a model present in PRICES has exact accounting, so the
+    # warning must NOT fire — otherwise it would be constant noise an operator
+    # learns to ignore, defeating its purpose as a signal.
+    gateway = _make_gateway()
+    _set_sync_client(gateway, create=lambda **_: _text_response())
+    with capture_logs() as logs:
+        gateway.complete_text_sync(
+            messages=[{"role": "user", "content": "x"}],
+            model="gpt-4o-mini",
+            ledger=_ledger(),
+            context=_ctx(),
+        )
+    assert not [e for e in logs if e["event"] == "llm.unknown_model_pricing"]
 
 
 # --------------------------------------------------------------------------- #
