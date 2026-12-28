@@ -505,6 +505,62 @@ def test_temperature_dropped_for_reasoning_model_structured_sync() -> None:
     assert captured["response_format"] is ResearchBrief
 
 
+async def test_temperature_sent_for_standard_model_structured_async() -> None:
+    # The async structured path drives EVERY live interview turn and the final
+    # evaluation (at temperature 0.5). Its reasoning-model drop is already guarded
+    # (test_temperature_dropped_for_reasoning_model_structured), but nothing
+    # asserted that a standard model actually RECEIVES the configured temperature
+    # — test_acomplete_structured_returns_model passes one but only checks the
+    # returned model. An inverted _supports_temperature (or a dropped param) on
+    # this path would silently make the product's core flow ignore the configured
+    # temperature, and the fake-gateway interview tests could not catch it. Mirrors
+    # the sync-structured sibling the crew pipeline relies on.
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    async def _parse(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _parsed_response(make_brief())
+
+    _set_async_client(gateway, parse=_parse)
+    result = await gateway.acomplete_structured(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        response_model=ResearchBrief,
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert isinstance(result.value, ResearchBrief)
+    assert captured["temperature"] == 0.5
+    assert captured["response_format"] is ResearchBrief
+
+
+async def test_temperature_sent_for_standard_model_text_async() -> None:
+    # Completes the temperature matrix across all four completion methods: the
+    # async text path must forward the configured temperature for a standard
+    # model, exactly as its sync sibling (test_temperature_sent_for_standard_model)
+    # does. This was the one remaining unexercised temperature branch in the
+    # gateway.
+    gateway = _make_gateway()
+    captured: dict[str, Any] = {}
+
+    async def _create(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return _text_response()
+
+    _set_async_client(gateway, create=_create)
+    result = await gateway.acomplete_text(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        ledger=_ledger(),
+        context=_ctx(),
+        temperature=0.5,
+    )
+    assert result.value == "hello"
+    assert captured["temperature"] == 0.5
+
+
 # --------------------------------------------------------------------------- #
 # Cost caps
 # --------------------------------------------------------------------------- #
