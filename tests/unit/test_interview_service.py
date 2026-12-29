@@ -196,6 +196,51 @@ async def test_submit_answer_rejected_for_unknown_or_unowned_session(
         await container.interviews.submit_answer(session_id, uuid.uuid4(), "An answer.")
 
 
+async def test_start_evaluate_and_get_report_enforce_ownership(
+    container: Container, user: User
+) -> None:
+    """``start``, ``evaluate`` and ``get_report`` scope every access to the caller.
+
+    ``submit_answer`` (the write path) is covered above; these are its read /
+    lifecycle siblings, which share the same ``get_owned`` guard. A fully-scored
+    session owned by ``user`` must be completely invisible to a *different* user:
+    they can neither (re)start it, request its evaluation, nor read its report —
+    each is rejected with the generic "Session not found" (or ``None`` for the
+    optional read), exactly as an unknown id is. This closes the cross-user
+    data-isolation contract across every interview-service entry point, not just
+    the one write path, so a crafted session id can never reach another user's
+    interview or its persisted report.
+    """
+    other = uuid.uuid4()  # a different caller; never equal to user.id
+
+    # An unknown session id is rejected / empty on every entry point.
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.start(uuid.uuid4(), user.id)
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.evaluate(uuid.uuid4(), user.id)
+    assert await container.interviews.get_report(uuid.uuid4(), user.id) is None
+
+    # A real session, driven all the way to a persisted report, owned by ``user``.
+    session_id = await _ready_session(container, user)
+    state = await container.interviews.start(session_id, user.id)
+    for _ in range(state.total_questions):
+        state = await container.interviews.submit_answer(session_id, user.id, "An answer.")
+    report = await container.interviews.evaluate(session_id, user.id)
+
+    # It is invisible to another user across all three entry points...
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.start(session_id, other)
+    with pytest.raises(InterviewStateError, match="Session not found"):
+        await container.interviews.evaluate(session_id, other)
+    assert await container.interviews.get_report(session_id, other) is None
+
+    # ...while the owner still reads their own report unchanged (no side effects
+    # from the rejected cross-user calls).
+    owner_report = await container.interviews.get_report(session_id, user.id)
+    assert owner_report is not None
+    assert owner_report.overall_score == report.overall_score
+
+
 async def test_submit_answer_failure_rolls_back_the_pending_answer(
     container: Container, user: User, fake_gateway: FakeGateway
 ) -> None:
