@@ -109,8 +109,8 @@ def test_competencies_drops_blank_entries_but_keeps_usable_ones() -> None:
 def test_competencies_brief_dedupes_preserving_order() -> None:
     # An LLM brief can repeat a competency (here "System design", after stripping);
     # duplicates would pad the interviewer/evaluator prompts and produce duplicate
-    # axes in the evaluation radar chart, so the brief path collapses them exactly
-    # as the question-derived fallback does, keeping each competency's first spot.
+    # axes in the evaluation radar chart, so the brief path collapses them,
+    # keeping each competency's first spot.
     brief: dict[str, object] = {
         "key_competencies": ["System design", "Communication", " System design ", "Communication"]
     }
@@ -120,6 +120,29 @@ def test_competencies_brief_dedupes_preserving_order() -> None:
 def test_competencies_question_fallback_dedupes_preserving_order() -> None:
     bank = _bank("Coding", "System design", "Coding", "Communication")
     assert _competencies(None, bank) == ["Coding", "System design", "Communication"]
+
+
+def test_competencies_question_fallback_strips_and_dedupes_whitespace_variants() -> None:
+    # target_competency is a free-text schema field with no validator, so an LLM
+    # question can carry a whitespace-padded variant of another. The fallback must
+    # strip before deduping — exactly like the brief path — so a padded duplicate
+    # ("  Coding ") collapses onto "Coding" instead of adding a duplicate axis.
+    bank = _bank("Coding", "  Coding ", "System design")
+    assert _competencies(None, bank) == ["Coding", "System design"]
+
+
+def test_competencies_question_fallback_drops_blank_target_competencies() -> None:
+    # A blank/whitespace-only target_competency is schema-valid but useless: left
+    # in, it would seed the prompts with "Competencies to cover: , Coding" and add
+    # a blank axis to the radar. The fallback drops it while keeping the usable one.
+    bank = _bank("", "   ", "Coding")
+    assert _competencies(None, bank) == ["Coding"]
+
+
+def test_competencies_ultimate_fallback_when_questions_all_blank() -> None:
+    # Every question carries a blank competency, so after cleaning there is nothing
+    # left and the ultimate placeholder must kick in rather than an empty list.
+    assert _competencies(None, _bank("", "  ")) == ["General competency"]
 
 
 def test_competencies_ultimate_fallback_when_nothing_available() -> None:

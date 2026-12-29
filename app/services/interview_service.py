@@ -10,6 +10,7 @@ persists its entry afterward.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from app.agents import prompts as prompts_bridge
@@ -410,28 +411,36 @@ def _backbone_questions(qb: QuestionBank, n: int) -> list[InterviewQuestion]:
     return ordered
 
 
+def _clean_competencies(values: Iterable[str]) -> list[str]:
+    """Strip, drop blanks, and deduplicate — preserving first-seen order.
+
+    Applied to both competency sources so they stay coherent. A blank or
+    whitespace-only name would seed the interviewer/evaluator prompts with
+    "Competencies to cover: , , " and add a blank axis to the evaluation radar;
+    a duplicate (including one that differs only by surrounding whitespace) would
+    pad those prompts and double an axis. Collapsing both here closes that off.
+    """
+    cleaned: list[str] = []
+    for value in values:
+        stripped = value.strip()
+        if stripped and stripped not in cleaned:
+            cleaned.append(stripped)
+    return cleaned
+
+
 def _competencies(brief_raw: dict[str, object] | None, qb: QuestionBank) -> list[str]:
     comps_raw = brief_raw.get("key_competencies") if brief_raw else None
     if isinstance(comps_raw, list):
-        # Strip, drop blanks, and deduplicate (preserving first-seen order): a list
-        # of only whitespace/empty strings is as useless as an empty list and must
-        # trigger the same question-derived fallback, rather than seeding the
-        # interviewer/evaluator prompts with "Competencies to cover: , , ". An LLM
-        # brief can also repeat a competency; duplicates would pad those prompts and
-        # produce duplicate axes in the evaluation radar chart, so we collapse them
-        # here exactly as the question-derived fallback below already does.
-        comps: list[str] = []
-        for c in comps_raw:
-            stripped = str(c).strip()
-            if stripped and stripped not in comps:
-                comps.append(stripped)
+        # A list of only whitespace/empty strings is as useless as an empty list
+        # and must trigger the same question-derived fallback below.
+        comps = _clean_competencies(str(c) for c in comps_raw)
         if comps:
             return comps
-    seen: list[str] = []
-    for q in qb.all_questions():
-        if q.target_competency not in seen:
-            seen.append(q.target_competency)
-    return seen or ["General competency"]
+    # The fallback gets the same hygiene: an LLM-authored question can carry a
+    # blank or whitespace-padded ``target_competency`` (the schema does not forbid
+    # it), which would otherwise leak into the prompts and radar unchecked.
+    from_questions = _clean_competencies(q.target_competency for q in qb.all_questions())
+    return from_questions or ["General competency"]
 
 
 def _brief_summary(brief_raw: dict[str, object] | None) -> str:
