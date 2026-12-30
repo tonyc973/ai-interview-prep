@@ -63,6 +63,20 @@ def test_prefix_match_picks_longest_not_first() -> None:
     assert pricing.price_for("gpt-4.1-2025-04-14") == pricing.PRICES["gpt-4.1"]
 
 
+def test_prefix_match_requires_family_boundary() -> None:
+    # A model id that merely starts with a known id but without a real "-" family
+    # boundary (a hypothetical "gpt-4omni") is NOT a member of that family.
+    # Resolving it to gpt-4o's price would silently under-count spend — the one
+    # direction the hard cost caps must never take — so it falls through to the
+    # conservative DEFAULT upper bound and is reported as an unknown model.
+    assert pricing.price_for("gpt-4omni") is None
+    assert not pricing.is_known_model("gpt-4omni")
+
+    boundary_cost = pricing.cost_usd("gpt-4omni", prompt_tokens=1_000, completion_tokens=1_000)
+    unknown_cost = pricing.cost_usd("totally-unknown", prompt_tokens=1_000, completion_tokens=1_000)
+    assert boundary_cost == unknown_cost
+
+
 def test_prefix_match_cost_is_not_inflated() -> None:
     # Regression: the dated mini id must not be billed at the parent gpt-4.1 rate.
     mini = pricing.cost_usd("gpt-4.1-mini-2025-04-14", prompt_tokens=1_000_000, completion_tokens=0)

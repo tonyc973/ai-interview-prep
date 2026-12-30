@@ -45,18 +45,28 @@ DEFAULT_MODEL_PRICE = ModelPrice(
 
 
 def price_for(model: str) -> ModelPrice | None:
-    """Return the price for a model, matching exact id then the longest known prefix.
+    """Return the price for a model: exact id, else the longest known family prefix.
 
     Dated/suffixed ids (e.g. ``gpt-4.1-mini-2025-04-14``) resolve to their family
     price. Matching the *longest* prefix — rather than the first in ``PRICES``
     order — keeps resolution correct and order-independent even when one known id
     is itself a prefix of another (``gpt-4.1`` vs ``gpt-4.1-mini``).
+
+    The prefix must end on a ``-`` family boundary: ``gpt-4o-mini-2024-07-18``
+    matches ``gpt-4o-mini``, while a bare ``gpt-4o`` id is already caught by the
+    exact-match check above. Requiring the boundary is the fail-safe choice for a
+    value that feeds the hard cost caps. A model id that merely *starts with* a
+    known id without a real boundary (a hypothetical ``gpt-4omni``) is not a
+    member of that family, so resolving it to the family's — possibly cheaper —
+    price would under-count spend: the one direction the cost cap must never take
+    (see the module docstring). Such an id instead falls through to the
+    conservative :data:`DEFAULT_MODEL_PRICE` upper bound.
     """
     if model in PRICES:
         return PRICES[model]
     best_known: str | None = None
     for known in PRICES:
-        if model.startswith(known) and (best_known is None or len(known) > len(best_known)):
+        if model.startswith(f"{known}-") and (best_known is None or len(known) > len(best_known)):
             best_known = known
     return PRICES[best_known] if best_known is not None else None
 
