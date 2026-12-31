@@ -81,14 +81,14 @@ async def session_page(session_id: str) -> None:
             prep = await container.sessions.get_session(sid, user_id)
             if prep is None:
                 return
-            if prep.status in (SessionStatus.READY, SessionStatus.FAILED):
+            if prep.status.is_terminal:
                 timer.active = False
             await body.refresh()
 
         timer = ui.timer(2.0, poll, active=True)
         # Stop polling promptly if already terminal on first load.
         first = await container.sessions.get_session(sid, user_id)
-        if first is not None and first.status in (SessionStatus.READY, SessionStatus.FAILED):
+        if first is not None and first.status.is_terminal:
             timer.active = False
 
 
