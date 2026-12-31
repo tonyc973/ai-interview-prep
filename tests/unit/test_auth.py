@@ -362,10 +362,25 @@ async def test_login_keeps_current_password_hash(settings: Settings, db: None) -
     assert after.password_hash == original_hash
 
 
-async def test_set_dark_mode(settings: Settings, db: None) -> None:
+async def test_new_user_defaults_to_dark_mode(settings: Settings, db: None) -> None:
+    # Regression: dark is the app-wide default (the login/register pages and the
+    # theme's storage fallback both render dark), so a freshly-registered account
+    # must persist dark too — otherwise the first login flips the UI to the light
+    # variant the instant the user signs in. Assert the model default on a user
+    # read back from the DB (not just the in-session instance).
     auth = AuthService(settings)
-    user = await auth.register(EMAIL, STRONG)
-    await auth.set_dark_mode(user.id, True)
-    refreshed = await auth.get_user(user.id)
+    created = await auth.register(EMAIL, STRONG)
+    refreshed = await auth.get_user(created.id)
     assert refreshed is not None
     assert refreshed.dark_mode is True
+
+
+async def test_set_dark_mode(settings: Settings, db: None) -> None:
+    # Flip away from the dark default so this exercises the write (a no-op
+    # set_dark_mode would otherwise pass against the default-True preference).
+    auth = AuthService(settings)
+    user = await auth.register(EMAIL, STRONG)
+    await auth.set_dark_mode(user.id, False)
+    refreshed = await auth.get_user(user.id)
+    assert refreshed is not None
+    assert refreshed.dark_mode is False

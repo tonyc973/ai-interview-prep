@@ -61,7 +61,14 @@ class User(Base, TimestampMixin):
     email: Mapped[str] = mapped_column(String(320), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(512), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    dark_mode: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Dark is the app-wide default theme: the unauthenticated login/register pages
+    # and the theme's storage fallback both render dark (``get("dark_mode", True)``).
+    # A new user's persisted preference must match, otherwise ``login_user`` writes
+    # this ``False`` into session storage and flips the UI to the light "paper"
+    # variant the instant they sign in — a jarring swap from the dark page they
+    # just came from. Default new accounts to dark so the first-login theme is
+    # consistent with everything else. (Client-side default; no DDL change.)
+    dark_mode: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
 
     sessions: Mapped[list[PrepSession]] = relationship(
         back_populates="user", cascade="all, delete-orphan"
