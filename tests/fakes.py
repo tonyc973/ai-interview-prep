@@ -10,7 +10,15 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from app.agents.gateway import CallContext, LLMGateway, LLMResult, Usage, UsageLedger
+from app.agents.gateway import (
+    CallContext,
+    LLMGateway,
+    LLMResult,
+    StreamObserver,
+    StreamProgress,
+    Usage,
+    UsageLedger,
+)
 from app.agents.schemas import (
     CompetencyScore,
     EvaluationReport,
@@ -173,12 +181,16 @@ class FakeGateway(LLMGateway):
         ledger: UsageLedger,
         context: CallContext,
         temperature: float | None = None,
+        on_progress: StreamObserver | None = None,
     ) -> LLMResult[T]:
         self._record(ledger, context, model)
         self.calls.append(("structured_sync", context.operation.value))
-        return LLMResult(
-            value=self._value(response_model), usage=self._usage(), model=model, latency_ms=1
-        )
+        value = self._value(response_model)
+        if on_progress is not None:
+            # Mimic a stream: reset, then the finished object as the last partial.
+            on_progress(StreamProgress(partial=None, chars=0))
+            on_progress(StreamProgress(partial=value.model_dump(mode="json"), chars=100))
+        return LLMResult(value=value, usage=self._usage(), model=model, latency_ms=1)
 
     # -- async API ----------------------------------------------------------
     async def acomplete_text(

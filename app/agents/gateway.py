@@ -142,6 +142,22 @@ class LLMResult[T]:
     latency_ms: int
 
 
+@dataclass(frozen=True, slots=True)
+class StreamProgress:
+    """A live snapshot of a structured completion while it is still streaming.
+
+    ``partial`` is the best-effort parse of the JSON received so far (``None``
+    before the first parseable chunk, and again when a retry restarts the
+    stream); ``chars`` is how much of the response has arrived.
+    """
+
+    partial: dict[str, Any] | None
+    chars: int
+
+
+StreamObserver = Callable[[StreamProgress], None]
+
+
 @dataclass
 class UsageLedger:
     """In-memory budget tracker for one operation.
@@ -336,7 +352,10 @@ class LLMGateway:
         ledger: UsageLedger,
         context: CallContext,
         temperature: float | None = None,
+        on_progress: StreamObserver | None = None,
     ) -> LLMResult[T]:
+        """Structured completion. With ``on_progress`` the response is streamed
+        and the observer sees each partial parse; the result is identical."""
         ledger.check_budget()
         params: dict[str, Any] = {
             "model": model,
@@ -345,9 +364,15 @@ class LLMGateway:
         }
         if temperature is not None and _supports_temperature(model):
             params["temperature"] = temperature
-        response, latency_ms = self._run_sync(
-            lambda: self._client.chat.completions.parse(**params), ctx=context
-        )
+        if on_progress is None:
+            response, latency_ms = self._run_sync(
+                lambda: self._client.chat.completions.parse(**params), ctx=context
+            )
+        else:
+            observer = on_progress
+            response, latency_ms = self._run_sync(
+                lambda: self._stream_parse_sync(params, observer), ctx=context
+            )
         usage = self._usage_from_response(model, response)
         self._finish(ledger, context, usage, model, latency_ms, structured=True)
         parsed = response.choices[0].message.parsed
@@ -414,6 +439,22 @@ class LLMGateway:
         return LLMResult(value=parsed, usage=usage, model=model, latency_ms=latency_ms)
 
     # -- internals ----------------------------------------------------------
+    def _stream_parse_sync(self, params: dict[str, Any], observer: StreamObserver) -> Any:
+        """One streamed attempt. Returns the same parsed completion as ``parse``.
+
+        Each attempt starts by telling the observer to reset, so a retry after a
+        dropped stream never shows text from the failed attempt.
+        """
+        _notify(observer, StreamProgress(partial=None, chars=0))
+        with self._client.chat.completions.stream(
+            **params, stream_options={"include_usage": True}
+        ) as stream:
+            for event in stream:
+                if event.type == "content.delta":
+                    partial = event.parsed if isinstance(event.parsed, dict) else None
+                    _notify(observer, StreamProgress(partial=partial, chars=len(event.snapshot)))
+            return stream.get_final_completion()
+
     def _run_sync(self, fn: Callable[[], T], *, ctx: CallContext) -> tuple[T, int]:
         start = time.monotonic()
         try:
@@ -459,3 +500,11 @@ class LLMGateway:
             user_id=str(ctx.user_id),
             error_type=type(exc).__name__,
         )
+
+
+def _notify(observer: StreamObserver, progress: StreamProgress) -> None:
+    """Deliver a progress update without letting a display bug fail the LLM call."""
+    try:
+        observer(progress)
+    except Exception:
+        _log.warning("llm.progress_observer_failed", exc_info=True)

@@ -13,14 +13,21 @@ import asyncio
 import uuid
 
 from app.agents.crews import run_questions_stage, run_research_stage
-from app.agents.gateway import CostLimitExceeded, GatewayError, LLMGateway
+from app.agents.gateway import CostLimitExceeded, GatewayError, LLMGateway, UsageLedger
 from app.agents.schemas import QuestionBank, ResearchBrief
 from app.config import Settings
 from app.db.base import session_scope
 from app.db.models import PrepSession
 from app.db.repositories import SessionRepository
-from app.domain.enums import SeniorityLevel, SessionStatus
+from app.domain.enums import AgentName, SeniorityLevel, SessionStatus
 from app.logging import get_logger
+from app.services.pipeline_progress import (
+    EventKind,
+    PipelineRun,
+    ProgressHub,
+    RunSnapshot,
+    Stage,
+)
 from app.services.usage_service import UsageService
 
 _log = get_logger("session")
@@ -42,6 +49,7 @@ class SessionService:
         self._settings = settings
         self._gateway = gateway
         self._usage = usage_service
+        self._progress = ProgressHub()
 
     # -- creation -----------------------------------------------------------
     async def create_session(
@@ -84,7 +92,12 @@ class SessionService:
 
     # -- pipeline -----------------------------------------------------------
     async def run_pipeline(self, session_id: uuid.UUID) -> None:
-        """Run research -> questions for a session. Safe to launch as a task."""
+        """Run research -> questions for a session. Safe to launch as a task.
+
+        Every step is also recorded in the live progress hub (see
+        :meth:`live_progress`) so the session page can show what the agents are
+        doing while they work.
+        """
         async with session_scope() as session:
             prep = await SessionRepository(session).get(session_id)
             if prep is None:
@@ -93,15 +106,43 @@ class SessionService:
             role, company = prep.target_role, prep.target_company
             seniority, jd, cv = prep.seniority, prep.job_description, prep.cv_text
 
+        run = self._progress.start(session_id)
+        run.log(EventKind.INFO, "Pipeline started", f"{role} at {company} ({seniority.label})")
         try:
             await self._usage.assert_within_caps(user_id=user_id, session_id=session_id)
         except CostLimitExceeded as exc:
+            run.log(EventKind.ERROR, "Stopped: usage budget reached", exc.user_message)
+            run.finish()
             await self._set_failed(session_id, exc.user_message)
             return
 
         ledger = await self._usage.new_ledger(user_id=user_id, session_id=session_id)
         await self._set_status(session_id, SessionStatus.RESEARCHING)
+        stage = Stage.RESEARCH
         try:
+            research_model = self._settings.model_for_agent(AgentName.ROLE_RESEARCHER)
+            run.start_stage(stage)
+            run.log(
+                EventKind.INFO,
+                "Role researcher: reading your inputs",
+                _input_summary(jd, cv),
+                stage=stage,
+            )
+            run.log(
+                EventKind.INFO,
+                "Sources",
+                f"{'Your job description and CV' if cv else 'Your job description'}, "
+                f"plus the model's own knowledge of {company}. No live web search is "
+                "used, so company facts may be out of date; guesses are listed under "
+                "'Inferred assumptions'.",
+                stage=stage,
+            )
+            run.log(
+                EventKind.LLM,
+                f"Calling {research_model}",
+                "Structured output: research brief (streaming)",
+                stage=stage,
+            )
             brief = await asyncio.to_thread(
                 run_research_stage,
                 settings=self._settings,
@@ -112,9 +153,37 @@ class SessionService:
                 seniority=seniority,
                 job_description=jd,
                 cv_text=cv,
+                observer=run.observer(stage),
+            )
+            _log_usage(run, ledger, first_entry=0, stage=stage)
+            run.end_stage(stage, ok=True)
+            run.log(
+                EventKind.DONE,
+                "Research brief ready",
+                f"{len(brief.key_competencies)} competencies, "
+                f"{len(brief.company_values)} company values, "
+                f"{len(brief.inferred_assumptions)} inferred assumptions",
+                stage=stage,
             )
             await self._store_brief(session_id, brief)
 
+            stage = Stage.QUESTIONS
+            questions_model = self._settings.model_for_agent(AgentName.QUESTION_ARCHITECT)
+            entries_before = len(ledger.entries)
+            run.start_stage(stage)
+            run.log(
+                EventKind.INFO,
+                "Question architect: designing questions from the brief",
+                "Technical, behavioral and company questions, each with a difficulty, "
+                "a target competency and a grading rubric, plus a study plan",
+                stage=stage,
+            )
+            run.log(
+                EventKind.LLM,
+                f"Calling {questions_model}",
+                "Structured output: question bank (streaming)",
+                stage=stage,
+            )
             questions = await asyncio.to_thread(
                 run_questions_stage,
                 settings=self._settings,
@@ -124,17 +193,44 @@ class SessionService:
                 target_company=company,
                 seniority=seniority,
                 brief=brief,
+                observer=run.observer(stage),
+            )
+            _log_usage(run, ledger, first_entry=entries_before, stage=stage)
+            run.end_stage(stage, ok=True)
+            run.log(
+                EventKind.DONE,
+                "Question bank ready",
+                f"{len(questions.technical)} technical, {len(questions.behavioral)} behavioral, "
+                f"{len(questions.company)} company questions; "
+                f"{len(questions.study_plan)}-step study plan",
+                stage=stage,
             )
             await self._store_questions(session_id, questions)
             _log.info("session.ready", session_id=str(session_id))
         except GatewayError as exc:
             _log.warning("session.pipeline_gateway_error", session_id=str(session_id))
+            run.end_stage(stage, ok=False)
+            run.log(EventKind.ERROR, "Failed", exc.user_message, stage=stage)
             await self._set_failed(session_id, exc.user_message)
         except Exception:
             _log.exception("session.pipeline_failed", session_id=str(session_id))
-            await self._set_failed(session_id, "Preparation failed unexpectedly. Please try again.")
+            message = "Preparation failed unexpectedly. Please try again."
+            run.end_stage(stage, ok=False)
+            run.log(EventKind.ERROR, "Failed", message, stage=stage)
+            await self._set_failed(session_id, message)
         finally:
+            run.finish()
             await self._usage.persist(ledger)
+
+    def live_progress(self, prep: PrepSession) -> RunSnapshot | None:
+        """The live progress of ``prep``'s latest pipeline run in this process.
+
+        Takes a session the caller already loaded through an ownership-checked
+        lookup (:meth:`get_session`), so it needs no user id of its own. Returns
+        ``None`` when no run was recorded here (e.g. after a restart).
+        """
+        run = self._progress.get(prep.id)
+        return run.snapshot() if run is not None else None
 
     async def retry_pipeline(self, session_id: uuid.UUID, user_id: uuid.UUID) -> bool:
         """Reset a FAILED, owned session to PENDING so its pipeline can re-run.
@@ -216,3 +312,21 @@ def _require(value: str, *, field: str, label: str, max_len: int) -> str:
     if len(cleaned) > max_len:
         raise SessionInputError(f"{label} must be at most {max_len} characters.", field=field)
     return cleaned
+
+
+def _input_summary(jd: str, cv: str | None) -> str:
+    cv_part = f"CV: {len(cv):,} characters" if cv else "CV: not provided"
+    return f"Job description: {len(jd):,} characters. {cv_part}."
+
+
+def _log_usage(run: PipelineRun, ledger: UsageLedger, *, first_entry: int, stage: Stage) -> None:
+    """Log each LLM call a stage made (model, tokens, cost, latency)."""
+    for entry in ledger.entries[first_entry:]:
+        run.add_usage(tokens=entry.total_tokens, cost_usd=entry.cost_usd)
+        run.log(
+            EventKind.LLM,
+            f"{entry.model} answered in {entry.latency_ms / 1000:.1f}s",
+            f"{entry.prompt_tokens:,} prompt + {entry.completion_tokens:,} completion tokens, "
+            f"${entry.cost_usd:.4f}",
+            stage=stage,
+        )

@@ -121,6 +121,14 @@ interview.
 
 ## Decisions (resolved ambiguities → stricter/cleaner option)
 
+- **Live pipeline progress is in-memory, not persisted.** The session page shows
+  an activity log and the structured output streaming in (`app/services/pipeline_progress.py`,
+  fed by the gateway's optional `on_progress` streaming in `complete_structured_sync`).
+  It is a live view only, kept per process and bounded to the latest 100 runs; the
+  durable outcome (status, brief, questions, usage records) stays in the database,
+  and after a restart the page falls back to the stored status. The page builds the
+  live panel once and updates it in place (no periodic re-render), and the log
+  states plainly that the researcher uses no live web search.
 - **Project location.** Built in `ai-interview-prep/` (a dedicated git repo), not
   scattered into `$HOME`, which contains unrelated projects.
 - **All LLM traffic through the gateway.** Even CrewAI's crew calls route through

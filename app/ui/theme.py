@@ -133,6 +133,9 @@ body::before{ /* fine grain texture */
 .d1{animation-delay:.05s}.d2{animation-delay:.12s}.d3{animation-delay:.2s}.d4{animation-delay:.28s}
 @keyframes shimmer{ 0%{opacity:.35} 50%{opacity:1} 100%{opacity:.35} }
 .shimmer{ animation:shimmer 1.3s ease-in-out infinite; }
+@keyframes spin{ to{transform:rotate(360deg)} }
+.spin{ animation:spin 1s linear infinite; }
+.caret::after{ content:'\u258d'; color:var(--teal); animation:shimmer 1s ease-in-out infinite; }
 @keyframes float{ 0%,100%{transform:translateY(0)} 50%{transform:translateY(-8px)} }
 
 /* Scrollbar */

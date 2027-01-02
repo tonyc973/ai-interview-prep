@@ -270,3 +270,59 @@ async def test_parse_helpers_return_none_when_unpopulated(user: User) -> None:
     assert prep is not None
     assert service.parse_brief(prep) is None
     assert service.parse_questions(prep) is None
+
+
+async def test_pipeline_records_live_progress(user: User) -> None:
+    """A successful run leaves a full activity log and the streamed drafts."""
+    from app.services.pipeline_progress import EventKind, Stage, StageState
+
+    service, _ = _service()
+    session_id = await _create(service, user, cv_text="Five years of Python.")
+    prep = await service.get_session(session_id, user.id)
+    assert prep is not None
+    assert service.live_progress(prep) is None  # nothing before the run
+
+    await service.run_pipeline(session_id)
+
+    snap = service.live_progress(prep)
+    assert snap is not None
+    assert snap.finished
+    assert snap.stages[Stage.RESEARCH].state == StageState.DONE
+    assert snap.stages[Stage.QUESTIONS].state == StageState.DONE
+    research = snap.stages[Stage.RESEARCH].partial
+    assert research is not None
+    assert "role_summary" in research
+    titles = [event.title for event in snap.events]
+    assert "Research brief ready" in titles
+    assert "Question bank ready" in titles
+    assert any("CV: 21 characters" in (event.detail or "") for event in snap.events)
+    llm_done = [e for e in snap.events if e.kind == EventKind.LLM and "answered" in e.title]
+    assert len(llm_done) == 2  # one per stage, with tokens and cost
+    assert snap.total_tokens == 40
+    assert snap.total_cost_usd > 0
+
+
+async def test_pipeline_failure_marks_stage_failed_in_live_log(
+    user: User, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services.pipeline_progress import EventKind, Stage, StageState
+
+    service, _ = _service()
+    session_id = await _create(service, user)
+
+    def _boom(**_kwargs: object) -> object:
+        raise RuntimeError("internal detail")
+
+    monkeypatch.setattr("app.services.session_service.run_questions_stage", _boom)
+    await service.run_pipeline(session_id)
+
+    prep = await service.get_session(session_id, user.id)
+    assert prep is not None
+    snap = service.live_progress(prep)
+    assert snap is not None
+    assert snap.finished
+    assert snap.stages[Stage.RESEARCH].state == StageState.DONE
+    assert snap.stages[Stage.QUESTIONS].state == StageState.FAILED
+    errors = [e for e in snap.events if e.kind == EventKind.ERROR]
+    assert len(errors) == 1
+    assert "internal detail" not in (errors[0].detail or "")

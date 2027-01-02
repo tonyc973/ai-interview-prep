@@ -731,3 +731,120 @@ def test_service_unavailable_error_mapping() -> None:
     mapped_bad = LLMGateway._map_error(bad_request)
     assert isinstance(mapped_bad, gw.GatewayError)
     assert not isinstance(mapped_bad, ContextOverflow)
+
+
+# --------------------------------------------------------------------------- #
+# Streaming structured output (live progress)
+# --------------------------------------------------------------------------- #
+class _FakeStream:
+    """Stands in for the SDK's ChatCompletionStream context manager."""
+
+    def __init__(self, events: list[Any], final: Any) -> None:
+        self._events = events
+        self._final = final
+
+    def __enter__(self) -> _FakeStream:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        return None
+
+    def __iter__(self) -> Any:
+        return iter(self._events)
+
+    def get_final_completion(self) -> Any:
+        return self._final
+
+
+def _delta(snapshot: str, parsed: Any) -> Any:
+    return types.SimpleNamespace(type="content.delta", delta="", snapshot=snapshot, parsed=parsed)
+
+
+def _set_stream_client(gateway: LLMGateway, stream: Any) -> None:
+    completions = types.SimpleNamespace(stream=stream)
+    cast(Any, gateway)._client = types.SimpleNamespace(
+        chat=types.SimpleNamespace(completions=completions)
+    )
+
+
+def test_structured_sync_streams_partials_to_observer() -> None:
+    gateway = _make_gateway()
+    seen_params: dict[str, Any] = {}
+
+    def _stream(**params: Any) -> _FakeStream:
+        seen_params.update(params)
+        events = [
+            _delta('{"role_su', None),
+            _delta('{"role_summary":"A"', {"role_summary": "A"}),
+            types.SimpleNamespace(type="content.done"),
+        ]
+        return _FakeStream(events, _parsed_response(make_brief()))
+
+    _set_stream_client(gateway, _stream)
+    progress: list[gw.StreamProgress] = []
+    ledger = _ledger()
+    result = gateway.complete_structured_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        response_model=ResearchBrief,
+        ledger=ledger,
+        context=_ctx(),
+        on_progress=progress.append,
+    )
+
+    assert isinstance(result.value, ResearchBrief)
+    assert len(ledger.entries) == 1  # usage still accounted from the final completion
+    assert seen_params["stream_options"] == {"include_usage": True}
+    assert seen_params["response_format"] is ResearchBrief
+    assert progress[0] == gw.StreamProgress(partial=None, chars=0)  # reset first
+    assert progress[-1] == gw.StreamProgress(partial={"role_summary": "A"}, chars=19)
+    assert progress[1].partial is None  # unparseable chunk carries no partial
+
+
+def test_structured_sync_observer_errors_do_not_fail_the_call() -> None:
+    gateway = _make_gateway()
+    _set_stream_client(
+        gateway,
+        lambda **_: _FakeStream([_delta("{}", {})], _parsed_response(make_brief())),
+    )
+
+    def _broken(_progress: gw.StreamProgress) -> None:
+        raise ValueError("display bug")
+
+    with capture_logs() as logs:
+        result = gateway.complete_structured_sync(
+            messages=[{"role": "user", "content": "x"}],
+            model="gpt-4o-mini",
+            response_model=ResearchBrief,
+            ledger=_ledger(),
+            context=_ctx(),
+            on_progress=_broken,
+        )
+    assert isinstance(result.value, ResearchBrief)
+    assert any(log["event"] == "llm.progress_observer_failed" for log in logs)
+
+
+def test_structured_sync_stream_retries_and_resets_observer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("tenacity.nap.time.sleep", lambda _s: None)
+    gateway = _make_gateway()
+    attempts = itertools.count()
+
+    def _stream(**_: Any) -> _FakeStream:
+        if next(attempts) == 0:
+            raise APIConnectionError(request=_REQUEST)
+        return _FakeStream([_delta("{}", {})], _parsed_response(make_brief()))
+
+    _set_stream_client(gateway, _stream)
+    progress: list[gw.StreamProgress] = []
+    gateway.complete_structured_sync(
+        messages=[{"role": "user", "content": "x"}],
+        model="gpt-4o-mini",
+        response_model=ResearchBrief,
+        ledger=_ledger(),
+        context=_ctx(),
+        on_progress=progress.append,
+    )
+    resets = [p for p in progress if p == gw.StreamProgress(partial=None, chars=0)]
+    assert len(resets) == 2  # one per attempt

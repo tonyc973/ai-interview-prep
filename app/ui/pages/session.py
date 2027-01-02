@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from typing import Any
 
 from nicegui import ui
@@ -11,14 +12,24 @@ from app.agents.schemas import QuestionBank, ResearchBrief
 from app.container import Container, get_container
 from app.db.models import PrepSession
 from app.domain.enums import InterviewStatus, SessionStatus
+from app.services.pipeline_progress import RunSnapshot
 from app.ui import theme
+from app.ui.components.pipeline_live import PipelineLiveView, render_event
 from app.ui.util import notify_error, require_user_id
 
-_PROGRESS_TEXT = {
-    SessionStatus.PENDING: "Queued…",
-    SessionStatus.RESEARCHING: "Researching the role and company…",
-    SessionStatus.GENERATING: "Designing your tailored question bank…",
-}
+# How often the live panel redraws, and every how many redraws the stored
+# status is re-read (the live view itself comes from memory, not the database).
+_TICK_S = 0.25
+_DB_CHECK_EVERY = 8
+
+
+@dataclass
+class _LiveState:
+    """What the poll timer needs while the pipeline is running."""
+
+    view: PipelineLiveView | None = None
+    prep: PrepSession | None = None
+    ticks: int = 0
 
 
 @ui.page("/session/{session_id}")
@@ -33,11 +44,13 @@ async def session_page(session_id: str) -> None:
         ui.navigate.to("/")
         return
     container = get_container()
+    live = _LiveState()
 
     with theme.frame("Session"):
 
         @ui.refreshable
         async def body() -> None:
+            live.view, live.prep, live.ticks = None, None, 0
             prep = await container.sessions.get_session(sid, user_id)
             if prep is None:
                 ui.label("Session not found.").classes("text-negative")
@@ -49,7 +62,8 @@ async def session_page(session_id: str) -> None:
                     ui.label(f"{prep.target_company}  ·  {prep.seniority.label}").classes(
                         "ink-muted text-sm"
                     )
-                theme.status_badge(prep.status.value, _status_color(prep.status))
+                if prep.status.is_terminal:
+                    theme.status_badge(prep.status.value, _status_color(prep.status))
 
             if prep.status == SessionStatus.FAILED:
                 with ui.column().classes("glass p-6 gap-2 w-full items-start fade-up d1"):
@@ -62,39 +76,60 @@ async def session_page(session_id: str) -> None:
                         icon="refresh",
                         on_click=lambda: _retry(container, prep.id, user_id, body, timer),
                     ).classes("cta").props("unelevated")
+                _render_activity(container.sessions.live_progress(prep))
                 return
 
             if prep.status != SessionStatus.READY:
-                with ui.column().classes("glass p-10 items-center gap-3 w-full fade-up d1"):
-                    ui.spinner("gears", size="xl", color="primary")
-                    ui.label(_PROGRESS_TEXT.get(prep.status, "Working…")).classes(
-                        "ink-muted shimmer"
-                    )
-                    ui.label("This usually takes 10-30 seconds.").classes("ink-muted text-xs")
+                # Built once; the timer updates it in place until the run ends.
+                live.view = PipelineLiveView()
+                live.prep = prep
+                live.view.update(container.sessions.live_progress(prep), prep.status)
                 return
 
             _render_ready(container, prep, body)
 
         await body()
 
-        async def poll() -> None:
-            prep = await container.sessions.get_session(sid, user_id)
-            if prep is None:
+        async def tick() -> None:
+            if live.view is None or live.prep is None:
                 return
-            if prep.status.is_terminal:
-                timer.active = False
-            await body.refresh()
+            snapshot = container.sessions.live_progress(live.prep)
+            live.ticks += 1
+            finished = snapshot is not None and snapshot.finished
+            if finished or live.ticks % _DB_CHECK_EVERY == 0:
+                prep = await container.sessions.get_session(sid, user_id)
+                if prep is None:
+                    timer.active = False
+                    return
+                live.prep = prep
+                if prep.status.is_terminal:
+                    # The one and only rebuild: swap the live panel for the results.
+                    timer.active = False
+                    await body.refresh()
+                    return
+            live.view.update(snapshot, live.prep.status)
 
-        timer = ui.timer(2.0, poll, active=True)
-        # Stop polling promptly if already terminal on first load.
-        first = await container.sessions.get_session(sid, user_id)
-        if first is not None and first.status.is_terminal:
-            timer.active = False
+        timer = ui.timer(_TICK_S, tick, active=live.view is not None)
+
+
+def _render_activity(snapshot: RunSnapshot | None) -> None:
+    """The finished run's activity log, collapsed, for transparency after the fact."""
+    if snapshot is None or not snapshot.events:
+        return
+    summary = (
+        f"How this was prepared  ·  {snapshot.elapsed_s:.1f}s  ·  "
+        f"{snapshot.total_tokens:,} tokens  ·  ${snapshot.total_cost_usd:.4f}"
+    )
+    with ui.expansion(summary, icon="timeline").classes("w-full"):
+        with ui.column().classes("gap-3 w-full p-2"):
+            for event in snapshot.events:
+                render_event(event)
 
 
 def _render_ready(container: Container, prep: PrepSession, body: Any) -> None:
     brief = container.sessions.parse_brief(prep)
     questions = container.sessions.parse_questions(prep)
+    _render_activity(container.sessions.live_progress(prep))
 
     with ui.row().classes("w-full gap-2 fade-up d1"):
         if prep.interview_status in (

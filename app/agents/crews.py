@@ -20,7 +20,7 @@ from crewai import Agent, Crew, CrewOutput, Process, Task
 
 from app.agents import prompts
 from app.agents.crew_llm import GatewayLLM
-from app.agents.gateway import CallContext, LLMGateway, UsageLedger
+from app.agents.gateway import CallContext, LLMGateway, StreamObserver, UsageLedger
 from app.agents.schemas import QuestionBank, ResearchBrief
 from app.domain.enums import AgentName, LLMOperation, SeniorityLevel
 
@@ -35,6 +35,7 @@ def _agent_llm(
     ledger: UsageLedger,
     agent: AgentName,
     operation: LLMOperation,
+    observer: StreamObserver | None = None,
 ) -> GatewayLLM:
     return GatewayLLM(
         model=settings.model_for_agent(agent),
@@ -47,6 +48,7 @@ def _agent_llm(
             agent_name=agent.value,
         ),
         temperature=0.4,
+        observer=observer,
     )
 
 
@@ -67,6 +69,7 @@ def run_research_stage(
     seniority: SeniorityLevel,
     job_description: str,
     cv_text: str | None,
+    observer: StreamObserver | None = None,
 ) -> ResearchBrief:
     """Stage 1: produce the ResearchBrief. Runs synchronously (call off-loop)."""
     researcher = Agent(
@@ -79,6 +82,7 @@ def run_research_stage(
             ledger=ledger,
             agent=AgentName.ROLE_RESEARCHER,
             operation=LLMOperation.RESEARCH,
+            observer=observer,
         ),
         allow_delegation=False,
         verbose=False,
@@ -115,6 +119,7 @@ def run_questions_stage(
     target_company: str,
     seniority: SeniorityLevel,
     brief: ResearchBrief,
+    observer: StreamObserver | None = None,
 ) -> QuestionBank:
     """Stage 2: produce the QuestionBank from the brief. Runs synchronously."""
     architect = Agent(
@@ -127,6 +132,7 @@ def run_questions_stage(
             ledger=ledger,
             agent=AgentName.QUESTION_ARCHITECT,
             operation=LLMOperation.QUESTION_GENERATION,
+            observer=observer,
         ),
         allow_delegation=False,
         verbose=False,

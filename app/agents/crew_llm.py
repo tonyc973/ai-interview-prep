@@ -15,7 +15,7 @@ from crewai import BaseLLM
 from crewai.utilities.types import LLMMessage
 from pydantic import PrivateAttr
 
-from app.agents.gateway import CallContext, LLMGateway, UsageLedger
+from app.agents.gateway import CallContext, LLMGateway, StreamObserver, UsageLedger
 
 
 class GatewayLLM(BaseLLM):
@@ -24,6 +24,7 @@ class GatewayLLM(BaseLLM):
     _gateway: LLMGateway = PrivateAttr()
     _ledger: UsageLedger = PrivateAttr()
     _ctx: CallContext = PrivateAttr()
+    _observer: StreamObserver | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -33,11 +34,13 @@ class GatewayLLM(BaseLLM):
         ledger: UsageLedger,
         context: CallContext,
         temperature: float | None = None,
+        observer: StreamObserver | None = None,
     ) -> None:
         super().__init__(model=model, temperature=temperature)
         self._gateway = gateway
         self._ledger = ledger
         self._ctx = context
+        self._observer = observer
 
     @staticmethod
     def _coerce(messages: list[LLMMessage]) -> list[dict[str, str]]:
@@ -77,6 +80,7 @@ class GatewayLLM(BaseLLM):
                 ledger=self._ledger,
                 context=self._ctx,
                 temperature=self.temperature,
+                on_progress=self._observer,
             )
             return result.value
         result = self._gateway.complete_text_sync(
